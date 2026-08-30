@@ -218,6 +218,7 @@ data = compiler.compile(
 ```
 
 Чтобы получить бинарник 1:1, передайте `source_form_data` из `V8FormBinParser.parse(...)`.
+Для lossless JSON используйте вложенную подсекцию `semantic.lossless`.
 
 Также доступен вывод в файл:
 
@@ -246,6 +247,13 @@ python -m parsers.form_bin_parser_v2 test-forms/DataProcessors/2/Form.bin --stru
 python -m parsers.form_bin_compiler input.json output/Form.bin
 ```
 
+Для выбора формата JSON используйте `--json-mode semantic|lossless`:
+
+```bash
+python -m parsers.form_bin_compiler --json-mode semantic input.bin output.json
+python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
+```
+
 Чтобы выполнить точную перепаковку исходного файла 1:1:
 
 ```bash
@@ -254,12 +262,35 @@ python -m parsers.form_bin_compiler --exact test-forms/DataProcessors/2/Form.bin
 
 В этом режиме входной `Form.bin` читается, разбирается и собирается обратно без пересоздания layout.
 
+Формат `lossless` является вложенной подсекцией внутри `semantic` и хранит raw bytes в base64.
+
 Формат `input.json`:
 
 ```json
 {
-  "module_code": "Процедура ПриОткрытии()\nКонецПроцедуры",
-  "form_structure_text": "{27,\n{18,...}\n}"
+  "kind": "semantic",
+  "file": "test-forms/DataProcessors/2/Form.bin",
+  "header": {
+    "magic_b64": "////fw==",
+    "format_version": 512,
+    "section_count": 2,
+    "reserved": 0
+  },
+  "sections": [],
+  "form_elements": [],
+  "module_code": "...",
+  "form_structure_text": "...",
+  "lossless": {
+    "header": {
+      "magic_b64": "////fw==",
+      "format_version": 512,
+      "section_count": 2,
+      "reserved": 0
+    },
+    "sections": [],
+    "module_code_b64": "...",
+    "form_structure_text_b64": "..."
+  }
 }
 ```
 

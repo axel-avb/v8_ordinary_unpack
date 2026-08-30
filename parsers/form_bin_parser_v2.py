@@ -265,33 +265,29 @@ class V8FormBinParser:
                 'reserved': result.header.reserved,
             }
 
-        if mode == "semantic":
-            return {
-                'kind': 'semantic',
-                'file': result.file_path,
-                'header': header,
-                'sections': [
-                    {
-                        'index': sec.index,
-                        'type': sec.content_type,
-                        'hex1': sec.hex1,
-                        'hex2': sec.hex2,
-                        'hex3': sec.hex3,
-                        'size': len(sec.data),
-                    }
-                    for sec in result.sections
-                ],
-                'form_elements': [
-                    {'name': e.name, 'type': e.element_type}
-                    for e in result.form_elements
-                ],
-                'module_code': result.module_code,
-                'form_structure_text': result.form_structure_text,
-            }
-
-        return {
-            'kind': 'lossless',
+        semantic = {
             'file': result.file_path,
+            'header': header,
+            'sections': [
+                {
+                    'index': sec.index,
+                    'type': sec.content_type,
+                    'hex1': sec.hex1,
+                    'hex2': sec.hex2,
+                    'hex3': sec.hex3,
+                    'size': len(sec.data),
+                }
+                for sec in result.sections
+            ],
+            'form_elements': [
+                {'name': e.name, 'type': e.element_type}
+                for e in result.form_elements
+            ],
+            'module_code': result.module_code,
+            'form_structure_text': result.form_structure_text,
+        }
+
+        lossless = {
             'header': header,
             'sections': [
                 {
@@ -308,9 +304,66 @@ class V8FormBinParser:
             'form_structure_text_b64': base64.b64encode(result.form_structure_text.encode('utf-8')).decode('ascii') if result.form_structure_text else '',
         }
 
+        semantic['lossless'] = lossless
+        semantic['kind'] = 'semantic'
+        return semantic
+
     def export_json_text(self, result: FormData, mode: str = "semantic") -> str:
         import json
         return json.dumps(self.export_json_dict(result, mode), ensure_ascii=False, indent=2)
+
+    def import_json_payload(self, payload: dict) -> FormData:
+        """Build FormData-like payload from a JSON export."""
+        kind = payload.get('kind', 'semantic')
+        lossless = payload.get('lossless')
+        source = lossless if kind == 'semantic' and isinstance(lossless, dict) else payload
+        source_dict = source if isinstance(source, dict) else {}
+
+        if 'sections' not in source_dict:
+            raise ValueError('JSON payload must contain sections')
+
+        header_src = source_dict.get('header') or {}
+        header = FormBinHeader(
+            magic=base64.b64decode(header_src.get('magic_b64', '')) if header_src.get('magic_b64') else MAGIC,
+            format_version=int(header_src.get('format_version', 0x200)),
+            section_count=int(header_src.get('section_count', len(source_dict['sections']))),
+            reserved=int(header_src.get('reserved', 0)),
+        )
+
+        sections = []
+        for sec in source_dict.get('sections', []):
+            data_b64 = sec.get('data_b64', '')
+            data = base64.b64decode(data_b64) if data_b64 else b''
+            sections.append(SectionDescriptor(
+                index=int(sec.get('index', len(sections))),
+                header_offset=0,
+                data_offset=0,
+                data_end=0,
+                hex1=int(sec.get('hex1', len(data))),
+                hex2=int(sec.get('hex2', len(data))),
+                hex3=int(sec.get('hex3', SENTINEL)),
+                content_type=sec.get('type', 'unknown'),
+                data=data,
+            ))
+
+        module_code = ''
+        form_structure_text = ''
+        if 'module_code_b64' in source_dict:
+            module_b64 = source_dict.get('module_code_b64', '')
+            module_code = base64.b64decode(module_b64).decode('utf-8') if module_b64 else ''
+            struct_b64 = source_dict.get('form_structure_text_b64', '')
+            form_structure_text = base64.b64decode(struct_b64).decode('utf-8') if struct_b64 else ''
+        else:
+            module_code = source_dict.get('module_code', '') or ''
+            form_structure_text = source_dict.get('form_structure_text', '') or ''
+
+        return FormData(
+            file_path=payload.get('file', ''),
+            header=header,
+            sections=sections,
+            form_structure_text=form_structure_text,
+            module_code=module_code,
+        )
 
     # -----------------------------------------------------------------------
     # Header parsing

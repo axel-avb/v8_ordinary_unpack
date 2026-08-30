@@ -244,6 +244,9 @@ def test_json_export_import_semantic():
     assert payload['kind'] == 'semantic'
     assert 'module_code' in payload
     assert 'form_structure_text' in payload
+    assert 'lossless' in payload
+    assert payload['lossless']['sections']
+    assert payload['lossless']['header']
 
     json_text = json.dumps(payload, ensure_ascii=False, indent=2)
     rebuilt = compiler.compile_from_json_dict(json.loads(json_text))
@@ -260,14 +263,36 @@ def test_json_export_import_lossless():
     original = parser.parse(form_path)
 
     payload = parser.export_json_dict(original, mode='lossless')
-    assert payload['kind'] == 'lossless'
-    assert 'sections' in payload
-    assert 'module_code_b64' in payload
-    assert 'form_structure_text_b64' in payload
+    assert payload['kind'] == 'semantic'
+    assert 'lossless' in payload
+    assert 'sections' in payload['lossless']
+    assert 'module_code_b64' in payload['lossless']
+    assert 'form_structure_text_b64' in payload['lossless']
+    assert payload['lossless']['sections'][0]['data_b64']
 
     json_text = json.dumps(payload, ensure_ascii=False, indent=2)
     rebuilt = compiler.compile_from_json_dict(json.loads(json_text))
 
+    assert rebuilt == form_path.read_bytes()
+
+
+def test_json_import_legacy_lossless_root():
+    parser = V8FormBinParser()
+    compiler = FormBinCompiler()
+    form_path = TEST_FORMS / 'Documents/3/Form.bin'
+    original = parser.parse(form_path)
+
+    semantic_payload = parser.export_json_dict(original, mode='semantic')
+    legacy_payload = {
+        'kind': 'lossless',
+        'file': original.file_path,
+        'header': semantic_payload['header'],
+        'sections': semantic_payload['lossless']['sections'],
+        'module_code_b64': semantic_payload['lossless']['module_code_b64'],
+        'form_structure_text_b64': semantic_payload['lossless']['form_structure_text_b64'],
+    }
+
+    rebuilt = compiler.compile_from_json_dict(legacy_payload)
     assert rebuilt == form_path.read_bytes()
 
 

@@ -13,7 +13,7 @@ import struct
 from pathlib import Path
 from typing import Optional
 
-from parsers.form_bin_parser_v2 import FormBinHeader, FormData
+from parsers.form_bin_parser_v2 import FormBinHeader, FormData, SectionDescriptor
 
 
 class FormBinCompiler:
@@ -176,6 +176,10 @@ class FormBinCompiler:
     def compile_from_json_dict(self, payload: dict) -> bytes:
         """Compile Form.bin from a JSON export payload."""
         kind = payload.get('kind', 'semantic')
+        if kind == 'semantic' and isinstance(payload.get('lossless'), dict):
+            return self._compile_from_lossless_json(payload['lossless'])
+        if kind == 'lossless' and isinstance(payload.get('lossless'), dict):
+            return self._compile_from_lossless_json(payload['lossless'])
         if kind == 'lossless':
             return self._compile_from_lossless_json(payload)
 
@@ -221,24 +225,28 @@ class FormBinCompiler:
             reserved=int(header.get('reserved', 0)),
         )
 
-        buf = bytearray()
-        buf.extend(self._build_file_header(header_obj))
-
-        for sec in sections:
-            data = base64.b64decode(sec.get('data_b64', '')) if sec.get('data_b64') else b''
-            hex1 = int(sec.get('hex1', len(data)))
-            hex2 = int(sec.get('hex2', len(data)))
-            hex3 = int(sec.get('hex3', self.SENTINEL))
-            buf.extend(
-                self._build_section_header(
-                    hex2,
-                    logical_size=hex1,
-                    continuation_offset=None if hex3 == self.SENTINEL else hex3,
+        form_data = FormData(
+            file_path=payload.get('file', ''),
+            header=header_obj,
+            sections=[
+                SectionDescriptor(
+                    index=int(sec.get('index', idx)),
+                    header_offset=0,
+                    data_offset=0,
+                    data_end=0,
+                    hex1=int(sec.get('hex1', 0)),
+                    hex2=int(sec.get('hex2', 0)),
+                    hex3=int(sec.get('hex3', self.SENTINEL)),
+                    content_type=sec.get('type', 'unknown'),
+                    data=base64.b64decode(sec.get('data_b64', '')) if sec.get('data_b64') else b'',
                 )
-            )
-            buf.extend(data)
+                for idx, sec in enumerate(sections)
+            ],
+            form_structure_text=base64.b64decode(payload.get('form_structure_text_b64', '')).decode('utf-8') if payload.get('form_structure_text_b64') else '',
+            module_code=base64.b64decode(payload.get('module_code_b64', '')).decode('utf-8') if payload.get('module_code_b64') else '',
+        )
 
-        return bytes(buf)
+        return self._compile_from_form_data(form_data)
 
     # ------------------------------------------------------------------
     # Section builders
@@ -373,9 +381,14 @@ def main():
     parser.add_argument('input_path', help='input.json или исходный Form.bin')
     parser.add_argument('output_path', help='выходной Form.bin')
     parser.add_argument(
+        '--json-mode',
+        choices=('semantic', 'lossless'),
+        help='экспорт JSON в semantic или lossless режиме',
+    )
+    parser.add_argument(
         '--json-export',
         action='store_true',
-        help='экспортировать разобранный Form.bin в JSON вместо сборки',
+        help='устаревший алиас для --json-mode',
     )
     parser.add_argument(
         '--json-import',
@@ -393,10 +406,11 @@ def main():
     output_path = Path(args.output_path)
     compiler = FormBinCompiler()
 
-    if args.json_export:
+    if args.json_mode or args.json_export:
         parser_v2 = V8FormBinParser()
         result = parser_v2.parse(input_path)
-        payload = parser_v2.export_json_text(result, mode='lossless' if args.exact else 'semantic')
+        json_mode = args.json_mode or ('lossless' if args.exact else 'semantic')
+        payload = parser_v2.export_json_text(result, mode=json_mode)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_text(payload, encoding='utf-8')
         print(f"Exported {output_path} ({output_path.stat().st_size} bytes)")
