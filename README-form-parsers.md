@@ -8,7 +8,8 @@
 - разбирать curly-brace представление структуры формы;
 - генерировать `Form.xml`;
 - генерировать человекочитаемое текстовое описание;
-- собирать `Form.bin` обратно из кода и структуры.
+- собирать `Form.bin` обратно из кода и структуры;
+- восстанавливать `Form.bin` 1:1 из уже распарсенного файла.
 
 ## Структура каталога
 
@@ -97,6 +98,29 @@ compiler.compile_to_file(
     form_structure_text='{27,\n{18,1,1,800,600,...}\n}',
 )
 ```
+
+### Точная сборка `Form.bin` 1:1
+
+Если нужен байт-в-байт совпадающий бинарник, передавайте в компилятор исходный `FormData`:
+
+```python
+from pathlib import Path
+
+from parsers.form_bin_compiler import FormBinCompiler
+from parsers.form_bin_parser_v2 import V8FormBinParser
+
+parser = V8FormBinParser()
+original = parser.parse(Path("test-forms/DataProcessors/2/Form.bin"))
+
+compiler = FormBinCompiler()
+exact = compiler.compile(
+    module_code=original.module_code,
+    form_structure_text=original.form_structure_text,
+    source_form_data=original,
+)
+```
+
+В этом режиме компилятор не пересобирает layout заново, а перепаковывает исходные секции как есть.
 
 ## API Reference
 
@@ -193,6 +217,8 @@ data = compiler.compile(
 )
 ```
 
+Чтобы получить бинарник 1:1, передайте `source_form_data` из `V8FormBinParser.parse(...)`.
+
 Также доступен вывод в файл:
 
 ```python
@@ -219,6 +245,14 @@ python -m parsers.form_bin_parser_v2 test-forms/DataProcessors/2/Form.bin --stru
 ```bash
 python -m parsers.form_bin_compiler input.json output/Form.bin
 ```
+
+Чтобы выполнить точную перепаковку исходного файла 1:1:
+
+```bash
+python -m parsers.form_bin_compiler --exact test-forms/DataProcessors/2/Form.bin output/Form.bin
+```
+
+В этом режиме входной `Form.bin` читается, разбирается и собирается обратно без пересоздания layout.
 
 Формат `input.json`:
 

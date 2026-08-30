@@ -34,6 +34,15 @@ def round_trip_single(form_path: Path, label: str):
     # 1. Parse original
     original = parser.parse(form_path)
 
+    # 1a. Exact rebuild from parsed data
+    exact = compiler.compile(
+        module_code=original.module_code,
+        form_structure_text=original.form_structure_text,
+        source_form_data=original,
+    )
+
+    assert exact == form_path.read_bytes(), f"[{label}] exact rebuild mismatch"
+
     # 2. Compile
     compiled_bytes = compiler.compile(
         module_code=original.module_code,
@@ -209,6 +218,19 @@ def main():
             print(f"  {label}: {err}")
 
     return 0 if failed == 0 else 1
+
+
+def test_exact_rebuild_all_forms():
+    parser = V8FormBinParser()
+    compiler = FormBinCompiler()
+    for label, form_path in collect_test_forms():
+        original = parser.parse(form_path)
+        rebuilt = compiler.compile(
+            module_code=original.module_code,
+            form_structure_text=original.form_structure_text,
+            source_form_data=original,
+        )
+        assert rebuilt == form_path.read_bytes(), f"[{label}] exact rebuild mismatch"
 
 
 if __name__ == '__main__':

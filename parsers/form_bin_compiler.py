@@ -12,6 +12,8 @@ import struct
 from pathlib import Path
 from typing import Optional
 
+from parsers.form_bin_parser_v2 import FormBinHeader, FormData
+
 
 class FormBinCompiler:
     """Compiles 1C Form.bin files from module code and form structure text."""
@@ -34,6 +36,7 @@ class FormBinCompiler:
         form_structure_text: str,
         form_marker_guid: Optional[bytes] = None,
         module_marker_guid: Optional[bytes] = None,
+        source_form_data: Optional[FormData] = None,
     ) -> bytes:
         """
         Compile Form.bin from component parts.
@@ -47,6 +50,9 @@ class FormBinCompiler:
         Returns:
             Complete Form.bin file contents as bytes.
         """
+        if source_form_data is not None:
+            return self._compile_from_form_data(source_form_data)
+
         if form_marker_guid is None:
             form_marker_guid = self._generate_guid()
         if module_marker_guid is None:
@@ -152,6 +158,7 @@ class FormBinCompiler:
         form_structure_text: str,
         form_marker_guid: Optional[bytes] = None,
         module_marker_guid: Optional[bytes] = None,
+        source_form_data: Optional[FormData] = None,
     ) -> None:
         """Compile and write Form.bin to a file."""
         data = self.compile(
@@ -159,22 +166,52 @@ class FormBinCompiler:
             form_structure_text,
             form_marker_guid,
             module_marker_guid,
+            source_form_data,
         )
         output_path = Path(output_path)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(data)
 
+    def _compile_from_form_data(self, form_data: FormData) -> bytes:
+        """Rebuild Form.bin by replaying parsed sections verbatim."""
+        if form_data.header is None:
+            raise ValueError('form_data.header is required for exact rebuild')
+
+        buf = bytearray()
+        buf.extend(self._build_file_header(form_data.header))
+
+        for section in form_data.sections:
+            buf.extend(
+                self._build_section_header(
+                    section.hex2,
+                    logical_size=section.hex1,
+                    continuation_offset=None if section.hex3 == self.SENTINEL else section.hex3,
+                )
+            )
+            buf.extend(section.data)
+
+        return bytes(buf)
+
     # ------------------------------------------------------------------
     # Section builders
     # ------------------------------------------------------------------
 
-    def _build_file_header(self) -> bytes:
+    def _build_file_header(self, header: Optional[FormBinHeader] = None) -> bytes:
         """Build the 16-byte file header."""
+        if header is None:
+            section_count = self.SECTION_COUNT
+            format_version = self.FORMAT_VERSION
+            reserved = 0
+        else:
+            section_count = header.section_count
+            format_version = header.format_version
+            reserved = header.reserved
+
         return (
             self.MAGIC
-            + struct.pack('<I', self.FORMAT_VERSION)
-            + struct.pack('<I', self.SECTION_COUNT)
-            + struct.pack('<I', 0)
+            + struct.pack('<I', format_version)
+            + struct.pack('<I', section_count)
+            + struct.pack('<I', reserved)
         )
 
     def _build_section_header(
@@ -278,24 +315,42 @@ class FormBinCompiler:
 def main():
     import sys
     import json
+    import argparse
 
-    if len(sys.argv) < 3:
-        print(f"Usage: {sys.argv[0]} <input.json> <output.bin>")
-        print()
-        print("input.json format:")
-        print(json.dumps({
-            "module_code": "Процедура ПриОткрытии()\nКонецПроцедуры",
-            "form_structure_text": "{27,\n{18,...}\n}"
-        }, ensure_ascii=False, indent=2))
-        sys.exit(1)
+    from parsers.form_bin_parser_v2 import V8FormBinParser
 
-    input_path = Path(sys.argv[1])
-    output_path = Path(sys.argv[2])
+    parser = argparse.ArgumentParser(
+        description='Сборка Form.bin по JSON-описанию или точная перепаковка исходного Form.bin.'
+    )
+    parser.add_argument('input_path', help='input.json или исходный Form.bin')
+    parser.add_argument('output_path', help='выходной Form.bin')
+    parser.add_argument(
+        '--exact',
+        action='store_true',
+        help='точная перепаковка исходного Form.bin 1:1',
+    )
+    args = parser.parse_args()
+
+    input_path = Path(args.input_path)
+    output_path = Path(args.output_path)
+    compiler = FormBinCompiler()
+
+    if args.exact:
+        parser_v2 = V8FormBinParser()
+        source_form_data = parser_v2.parse(input_path)
+        data = compiler.compile(
+            module_code=source_form_data.module_code,
+            form_structure_text=source_form_data.form_structure_text,
+            source_form_data=source_form_data,
+        )
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(data)
+        print(f"Repacked {output_path} ({output_path.stat().st_size} bytes)")
+        return
 
     with open(input_path, 'r', encoding='utf-8') as f:
         data = json.load(f)
 
-    compiler = FormBinCompiler()
     compiler.compile_to_file(
         output_path,
         module_code=data.get('module_code', ''),
