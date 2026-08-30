@@ -273,6 +273,7 @@ python -m parsers.form_bin_compiler input.json output/Form.bin
 
 - `input.json output/Form.bin` - обычная сборка по JSON.
 - `--json-mode semantic|lossless input.bin output.json` - экспорт JSON.
+- `lossless.json output/Form.bin` - exact rebuild 1:1 из JSON-экспорта.
 - `--exact input.bin output/Form.bin` - точная перепаковка 1:1.
 - `--json-export` - алиас для JSON-экспорта.
 - `--json-import` - явный импорт JSON.
@@ -282,6 +283,12 @@ python -m parsers.form_bin_compiler input.json output/Form.bin
 ```bash
 python -m parsers.form_bin_compiler --json-mode semantic input.bin output.json
 python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
+```
+
+Чтобы собрать `Form.bin` 1:1 из `lossless.json`:
+
+```bash
+python -m parsers.form_bin_compiler lossless.json output/Form.bin
 ```
 
 Чтобы выполнить точную перепаковку исходного файла 1:1:
