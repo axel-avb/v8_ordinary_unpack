@@ -51,6 +51,12 @@ v8form-parser-v2/
 - JSON-экспорт: `--json-mode semantic|lossless`.
 - `lossless` лежит внутри `semantic.lossless` и хранит raw bytes в base64.
 
+## Режимы
+
+- `semantic` - для чтения человеком.
+- `semantic.lossless` - для exact rebuild.
+- `--exact` - для прямой 1:1 перепаковки.
+
 ## Быстрый старт
 
 ### Парсинг `Form.bin`
