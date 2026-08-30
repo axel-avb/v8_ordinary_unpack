@@ -1,0 +1,1013 @@
+"""
+Deep recursive parser for 1C Form.bin curly-brace form structure text.
+
+Parses the curly-brace text format into a structured AST (ParsedForm) with:
+- Controls (with UUID, type, name, coordinates, properties)
+- Hierarchy (parent-child relationships)
+- Attributes (form-level data attributes)
+- Commands (form commands with titles and actions)
+- Events (form and control-level event bindings)
+"""
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass, field
+from typing import Any, Dict, List, Optional, Tuple
+
+from parsers.form_type_mapper import (
+    ANCHOR_SIDES,
+    CONTROL_UUID_TO_XML_TAG,
+    EVENT_TYPE_MAP,
+    FORM_TYPE_NAMES,
+    NO_PARENT,
+    SYSTEM_UUIDS,
+    is_system_uuid,
+    resolve_attribute_type,
+    resolve_control_type,
+    resolve_event_name,
+)
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# AST data classes
+# ---------------------------------------------------------------------------
+
+@dataclass
+class FormEvent:
+    """An event binding (form-level or control-level)."""
+    event_type_id: int = 0
+    event_name_ru: str = ""
+    event_name_en: str = ""
+    handler_method: str = ""
+    control_index: int = -1  # -1 = form-level
+
+
+@dataclass
+class FormControl:
+    """A control (element) on the form."""
+    index: int = 0
+    uuid: str = ""
+    control_type_uuid: str = ""
+    xml_tag: str = ""  # resolved XML tag name
+    name: str = ""  # element name (managed: from {14,"Name",...}; ordinary: localized/generated)
+    element_name: str = ""  # managed-style element name from {14,"Name",...}
+    title: str = ""  # localized display title (e.g. {1,2,{"ru","Номер:"},...})
+    x: int = 0
+    y: int = 0
+    width: int = 0
+    height: int = 0
+    command_name: str = ""  # from {14,"name",...} in ordinary forms (button command)
+    data_path: str = ""
+    data_attribute_index: int = -1
+    data_binding_uuid: str = ""  # attribute ref uuid from BLK[9] [1,[uuid,...]]
+    type_pattern: str = ""  # "S", "N", "D", "B", "#UUID", "Pattern"
+    type_uuid: str = ""
+    type_1c: str = ""
+    type_xml: str = ""
+    type_length: int = 0  # string length for "S" pattern
+    properties: Dict[str, Any] = field(default_factory=dict)
+    events: List[FormEvent] = field(default_factory=list)
+    raw_blocks: List[Any] = field(default_factory=list)  # raw parsed blocks
+
+
+@dataclass
+class FormAttribute:
+    """A form-level data attribute (variable)."""
+    index: int = 0
+    uuid: str = ""
+    flags: int = 0
+    direction: int = 0  # 0=hidden, 1=visible
+    name: str = ""
+    type_pattern: str = ""  # "S", "B", "D", "#UUID", "Pattern"
+    type_uuid: str = ""
+    type_1c: str = ""
+    type_xml: str = ""
+    type_length: int = 0  # string length for "S" pattern
+
+
+@dataclass
+class FormDataBinding:
+    """Maps a control index to an attribute index."""
+    control_index: int = 0
+    attribute_index: int = 0
+
+
+@dataclass
+class ParsedForm:
+    """Complete parsed structure of a 1C ordinary form."""
+    form_type: int = 0
+    form_type_name: str = ""
+    title: str = ""
+    width: int = 0
+    height: int = 0
+    main_attribute: str = ""
+    controls: List[FormControl] = field(default_factory=list)
+    hierarchy: List[Tuple[int, int]] = field(default_factory=list)  # (child, parent)
+    attributes: List[FormAttribute] = field(default_factory=list)
+    data_bindings: List[FormDataBinding] = field(default_factory=list)
+    events: List[FormEvent] = field(default_factory=list)
+    properties: Dict[str, Any] = field(default_factory=dict)
+    tree: Optional[FormTreeNode] = None  # synthetic control tree (build_tree)
+
+
+@dataclass
+class FormTreeNode:
+    """A node in the synthetic control tree (from build_tree)."""
+    index: int = 0
+    name: str = ""
+    ctrl: Optional[FormControl] = None  # None => container group
+    kind: str = "leaf"  # "group" | "leaf"
+    children: List['FormTreeNode'] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------------------
+# Token types for the lexer
+# ---------------------------------------------------------------------------
+
+class _TT:
+    LBRACE = "LBRACE"
+    RBRACE = "RBRACE"
+    COMMA = "COMMA"
+    INTEGER = "INTEGER"
+    STRING = "STRING"
+    FLOAT = "FLOAT"
+    UUID = "UUID"
+    EOF = "EOF"
+
+
+@dataclass
+class _Token:
+    type: str
+    value: Any
+    pos: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Lexer: curly-brace text → tokens
+# ---------------------------------------------------------------------------
+
+_UUID_RE = re.compile(
+    r'[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+)
+_INT_RE = re.compile(r'-?\d+')
+_FLOAT_RE = re.compile(r'-?\d+\.\d+')
+
+
+def _tokenize(text: str) -> List[_Token]:
+    """Tokenize curly-brace form structure text into a flat token list."""
+    tokens: List[_Token] = []
+    i = 0
+    n = len(text)
+
+    while i < n:
+        ch = text[i]
+
+        if ch == '{':
+            tokens.append(_Token(_TT.LBRACE, '{', i))
+            i += 1
+        elif ch == '}':
+            tokens.append(_Token(_TT.RBRACE, '}', i))
+            i += 1
+        elif ch == ',':
+            tokens.append(_Token(_TT.COMMA, ',', i))
+            i += 1
+        elif ch == '"':
+            # String literal
+            j = i + 1
+            while j < n and text[j] != '"':
+                if text[j] == '\\':
+                    j += 1  # skip escaped char
+                j += 1
+            tokens.append(_Token(_TT.STRING, text[i + 1:j], i))
+            i = j + 1
+        elif ch in (' ', '\t', '\r', '\n'):
+            i += 1
+        elif ch == '#':
+            # base64 blob — skip to closing brace
+            j = i + 1
+            while j < n and text[j] != '}':
+                j += 1
+            tokens.append(_Token(_TT.STRING, text[i:j], i))
+            i = j
+        else:
+            # Number or UUID (match at offset to avoid O(n^2) slicing)
+            m = _UUID_RE.match(text, i)
+            if m:
+                tokens.append(_Token(_TT.UUID, m.group(0).lower(), i))
+                i = m.end()
+                continue
+            m = _FLOAT_RE.match(text, i)
+            if m:
+                tokens.append(_Token(_TT.FLOAT, float(m.group(0)), i))
+                i = m.end()
+                continue
+            m = _INT_RE.match(text, i)
+            if m:
+                tokens.append(_Token(_TT.INTEGER, int(m.group(0)), i))
+                i = m.end()
+                continue
+            # Unknown char — skip
+            i += 1
+
+    tokens.append(_Token(_TT.EOF, None, len(text)))
+    return tokens
+
+
+# ---------------------------------------------------------------------------
+# Recursive-descent parser: tokens → nested Python objects
+# ---------------------------------------------------------------------------
+
+class _Parser:
+    """Recursive-descent parser for curly-brace token stream."""
+
+    def __init__(self, tokens: List[_Token]):
+        self.tokens = tokens
+        self.pos = 0
+
+    def peek(self) -> _Token:
+        return self.tokens[self.pos]
+
+    def advance(self) -> _Token:
+        tok = self.tokens[self.pos]
+        self.pos += 1
+        return tok
+
+    def expect(self, tt: str) -> _Token:
+        tok = self.advance()
+        if tok.type != tt:
+            raise ValueError(
+                f"Expected {tt} at pos {tok.pos}, got {tok.type} ({tok.value!r})"
+            )
+        return tok
+
+    def parse_value(self) -> Any:
+        """Parse a single value (atom or braced block)."""
+        tok = self.peek()
+        if tok.type == _TT.LBRACE:
+            return self.parse_brace()
+        elif tok.type == _TT.RBRACE:
+            # End of current block — caller handles
+            return None
+        elif tok.type == _TT.COMMA:
+            # Empty element in list — return None
+            return None
+        else:
+            return self.advance().value
+
+    def parse_brace(self) -> list:
+        """Parse { ... } into a list of values."""
+        self.expect(_TT.LBRACE)
+        items: list = []
+        while self.peek().type not in (_TT.RBRACE, _TT.EOF):
+            val = self.parse_value()
+            items.append(val)
+            if self.peek().type == _TT.COMMA:
+                self.advance()  # consume comma
+        self.expect(_TT.RBRACE)
+        return items
+
+    def parse_all(self) -> list:
+        """Parse the entire token stream into a nested list structure."""
+        result = []
+        while self.peek().type != _TT.EOF:
+            val = self.parse_value()
+            if val is not None:
+                result.append(val)
+        return result
+
+
+# ---------------------------------------------------------------------------
+# High-level extraction from nested list AST
+# ---------------------------------------------------------------------------
+
+def _find_localized_name(obj: Any, _depth: int = 0) -> str:
+    """Extract a Russian localized name from a {1,N,{"ru","..."},...} block.
+
+    Deeply recursive: localized titles are often nested several levels inside
+    control definition blocks. Accepts any language count N >= 1 (managed forms
+    typically use {1,2,{"ru",...},{"en",...}} while ordinary forms use {1,1,...}).
+    """
+    if not isinstance(obj, list) or _depth > 16:
+        return ""
+    for item in obj:
+        if isinstance(item, list):
+            # Check for {1,N,{"ru","..."},...} with N >= 1
+            if (len(item) >= 3 and isinstance(item[0], int) and item[0] == 1
+                    and isinstance(item[1], int) and item[1] >= 1):
+                for sub in item[2:]:
+                    if isinstance(sub, list) and len(sub) >= 2:
+                        if sub[0] == "ru" and isinstance(sub[1], str):
+                            return sub[1]
+            found = _find_localized_name(item, _depth + 1)
+            if found:
+                return found
+    return ""
+
+
+def _is_uuid(val: Any) -> bool:
+    """Check if a value is a UUID string."""
+    return isinstance(val, str) and len(val) == 36 and '-' in val
+
+
+def _extract_uuid_from_brace(obj: Any) -> Optional[str]:
+    """If obj is a list starting with a UUID, return it."""
+    if isinstance(obj, list) and obj and _is_uuid(obj[0]):
+        return obj[0]
+    return None
+
+
+def _find_coordinates(brace: list) -> Tuple[int, int, int, int]:
+    """Find {8,L,T,R,B,...} coordinate block within a brace."""
+    for item in brace:
+        if isinstance(item, list) and len(item) >= 5 and item[0] == 8:
+            return (int(item[1]), int(item[2]), int(item[3]), int(item[4]))
+    return (0, 0, 0, 0)
+
+
+def _find_command_name(brace: list) -> str:
+    """Find {14,"command_name",...} block within a brace."""
+    for item in brace:
+        if isinstance(item, list) and len(item) >= 2 and item[0] == 14:
+            if isinstance(item[1], str):
+                return item[1]
+    return ""
+
+
+def _find_sub_brace(brace: list, start_type: int) -> Optional[list]:
+    """Find a sub-brace whose first element equals start_type."""
+    for item in brace:
+        if isinstance(item, list) and item and item[0] == start_type:
+            return item
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Main parser class
+# ---------------------------------------------------------------------------
+
+class FormStructureParser:
+    """
+    Parses 1C Form.bin curly-brace form structure text into ParsedForm AST.
+
+    Usage:
+        parser = FormStructureParser()
+        parsed = parser.parse(form_structure_text)
+    """
+
+    def parse(self, text: str) -> ParsedForm:
+        """Parse curly-brace form structure text into ParsedForm."""
+        if not text or not text.strip():
+            return ParsedForm()
+
+        # Tokenize and parse into nested list AST
+        tokens = _tokenize(text)
+        rd = _Parser(tokens)
+        ast = rd.parse_all()
+
+        if not ast:
+            return ParsedForm()
+
+        # The AST should be a single top-level list: [{form_type_id, ...}]
+        if isinstance(ast[0], list):
+            root = ast[0]
+        else:
+            root = ast
+
+        return self._extract_form(root)
+
+    def _extract_form(self, root: list) -> ParsedForm:
+        """Extract ParsedForm from the root AST node."""
+        result = ParsedForm()
+
+        if not root:
+            return result
+
+        # First element is the form type ID
+        if isinstance(root[0], int):
+            result.form_type = root[0]
+            result.form_type_name = FORM_TYPE_NAMES.get(root[0], f"unknown_{root[0]}")
+        self._form_type = result.form_type
+
+        # Scan root for all components
+        self._extract_root_components(root, result)
+
+        return result
+
+    def _extract_root_components(self, root: list, result: ParsedForm):
+        """
+        Extract all components from the root list.
+
+        Root structure: [form_type, layout_block, attrs_or_flags, ...]
+        Layout structure: [16, title_block, hierarchy_uuid_block, w, h, flags...]
+        Hierarchy block: [UUID, {1,...inner...}, {5, ctrl1, ctrl2, ...}]
+        """
+        if len(root) < 2:
+            return
+
+        # The layout block is root[1]
+        layout = root[1]
+        if not isinstance(layout, list) or len(layout) < 3:
+            return
+
+        # Extract title from layout[1]
+        title_block = layout[1]
+        if isinstance(title_block, list):
+            title = _find_localized_name(title_block)
+            if title:
+                result.title = title
+
+        # Find the hierarchy UUID block inside layout
+        for item in layout:
+            if (isinstance(item, list) and len(item) >= 2
+                    and item and _is_uuid(item[0])
+                    and item[0] == "09ccdc77-ea1a-4a6d-ab1c-3435eada2433"):
+                self._extract_from_hierarchy_block(item, result)
+                break
+
+        # Find form dimensions from layout
+        self._find_form_dimensions(layout, result)
+
+        # Find attributes section in root
+        self._find_attributes_in_root(root, result)
+
+        # Find form-level events in root
+        self._find_events_in_root(root, result)
+
+        # Detect the main (object) attribute
+        self._detect_main_attribute(result)
+
+    def _extract_from_hierarchy_block(self, block: list, result: ParsedForm):
+        """
+        Extract controls and hierarchy from the UUID hierarchy root block.
+
+        Block structure:
+        {UUID,
+          {1, {commands, page_data...}, hierarchy_entries..., 0,0, page_controls..., w, h, ...},
+          {5, ctrl1, ctrl2, ...}  <-- controls are in a type-5 wrapper
+        }
+        """
+        if len(block) < 3:
+            return
+
+        inner = block[1]
+        if not isinstance(inner, list) or not inner or inner[0] != 1:
+            return
+
+        # Hierarchy entries are inside inner[1] (the big data list)
+        data_list = inner[1] if len(inner) > 1 and isinstance(inner[1], list) else []
+        for item in data_list:
+            if (isinstance(item, list) and len(item) == 3
+                    and item[0] == 0 and isinstance(item[1], int)
+                    and isinstance(item[2], int)):
+                child, parent = item[1], item[2]
+                if child != 0 or parent != 0:
+                    result.hierarchy.append((child, parent))
+
+        # Extract controls from the wrapper block (type 3 or 5)
+        wrapper = block[2] if len(block) > 2 else None
+        if isinstance(wrapper, list) and wrapper and isinstance(wrapper[0], int):
+            for item in wrapper[1:]:
+                if isinstance(item, list) and item and _is_uuid(item[0]):
+                    if is_system_uuid(item[0]):
+                        continue
+                    ctrl = self._parse_control_block(item)
+                    if ctrl:
+                        result.controls.append(ctrl)
+
+    def _find_form_dimensions(self, layout: list, result: ParsedForm):
+        """Find width/height from layout block integers."""
+        # Layout = [16, title, hierarchy_block, width, height, flags...]
+        # Width/height are at layout[3] and layout[4]
+        if len(layout) > 4:
+            for i in range(3, min(6, len(layout))):
+                if isinstance(layout[i], int) and isinstance(layout[i + 1], int):
+                    w, h = layout[i], layout[i + 1]
+                    if 10 <= w <= 5000 and 10 <= h <= 5000:
+                        result.width = w
+                        result.height = h
+                        break
+
+    def _find_attributes_in_root(self, root: list, result: ParsedForm):
+        """Find the attributes section (prefer the root[2] attributes/commands region)."""
+        if len(root) > 2 and isinstance(root[2], list):
+            for item in root[2]:
+                if isinstance(item, list) and self._looks_like_attribute_section(item):
+                    self._parse_attribute_section(item, result)
+                    if result.attributes:
+                        return
+        # Fallback: recursive search for type-3 attribute sections
+        self._recursive_find_attributes(root, result)
+
+    def _looks_like_attribute_section(self, item: Any) -> bool:
+        """Detect an attributes wrapper {1|3, entry1, entry2, ...}."""
+        if not isinstance(item, list) or len(item) < 2:
+            return False
+        if item[0] not in (1, 3):
+            return False
+        for entry in item[1:]:
+            if not isinstance(entry, list):
+                continue
+            has_string = any(isinstance(x, str) for x in entry)
+            if not has_string:
+                continue
+            has_pattern = any(
+                isinstance(x, list) and x and x[0] == "Pattern" for x in entry
+            )
+            # Known layouts: [[idx],f,d,"Name",{Pattern}] (type 3)
+            # or [{idx},f,d,?, "Name",{Pattern}] (type 1 wrapper)
+            if has_pattern:
+                return True
+            if (len(entry) >= 4 and isinstance(entry[0], list)
+                    and isinstance(entry[3], str)):
+                return True
+        return False
+
+    def _recursive_find_attributes(self, obj: Any, result: ParsedForm):
+        """Recursively search for attribute sections."""
+        if not isinstance(obj, list):
+            return
+        if self._is_attribute_section(obj):
+            self._parse_attribute_section(obj, result)
+            return
+        for item in obj:
+            if isinstance(item, list):
+                self._recursive_find_attributes(item, result)
+
+    def _is_attribute_section(self, item: Any) -> bool:
+        """Check if an item looks like a form attribute section."""
+        if not isinstance(item, list) or len(item) < 3:
+            return False
+        # Structure: [3, entry1, entry2, ...] where each entry is
+        # [[index], flags, direction, "Name", {"Pattern",...}]
+        if item[0] != 3:
+            return False
+        # Check second element is an attribute entry
+        second = item[1]
+        if (isinstance(second, list) and len(second) >= 4
+                and isinstance(second[0], list) and isinstance(second[3], str)):
+            return True
+        return False
+
+    def _find_events_in_root(self, root: list, result: ParsedForm):
+        """Find form-level events in root elements."""
+        for item in root:
+            if not isinstance(item, list) or len(item) < 2:
+                continue
+            # Events section: {count, {event_type, uuid, ...}, ...}
+            if (isinstance(item[0], int) and item[0] > 0
+                    and isinstance(item[1], list) and item[1]
+                    and isinstance(item[1][0], int)
+                    and item[1][0] in EVENT_TYPE_MAP):
+                count = item[0]
+                for j in range(1, min(count + 1, len(item))):
+                    evt_block = item[j]
+                    if isinstance(evt_block, list):
+                        evt = self._parse_event_block(evt_block)
+                        if evt:
+                            evt.control_index = -1  # form-level
+                            result.events.append(evt)
+
+    def _parse_control_block(self, block: list) -> Optional[FormControl]:
+        """Parse a control definition block {uuid, index, type_data, coords, cmd, ...}."""
+        if len(block) < 2 or not _is_uuid(block[0]):
+            return None
+
+        ctrl = FormControl()
+        ctrl.uuid = block[0]
+        ctrl.index = block[1] if isinstance(block[1], int) else 0
+        ctrl.control_type_uuid = block[0]
+        ctrl.xml_tag = resolve_control_type(block[0]) or "UnknownControl"
+
+        # Scan the rest of the block for sub-structures
+        for item in block[2:]:
+            if not isinstance(item, list):
+                continue
+
+            if not item:
+                continue
+
+            # Coordinate block {8,L,T,R,B,...}
+            if item[0] == 8 and len(item) >= 5:
+                l, t, r, b = item[1], item[2], item[3], item[4]
+                ctrl.x = int(l)
+                ctrl.y = int(t)
+                ctrl.width = int(r) - int(l)
+                ctrl.height = int(b) - int(t)
+
+            # Command association / element name {14,"name",...}
+            elif item[0] == 14 and len(item) >= 2 and isinstance(item[1], str):
+                ctrl.command_name = item[1]
+                if getattr(self, '_form_type', 26) == 27:
+                    # In managed-style blocks {14,"Name",...} is the element name,
+                    # not a command binding.
+                    ctrl.element_name = item[1]
+
+            # Type pattern + data binding {9,["Pattern",[...]], ...}
+            elif item[0] == 9 and len(item) > 1 and isinstance(item[1], list):
+                self._parse_type_binding(item, ctrl)
+
+            # Sub-control definitions (nested UUID blocks)
+            elif isinstance(item[0], str) and _is_uuid(item[0]) and not is_system_uuid(item[0]):
+                sub = self._parse_control_block(item)
+                if sub:
+                    ctrl.raw_blocks.append(sub)
+
+        # Find the control name and display title
+        self._find_control_name(block, ctrl)
+
+        return ctrl
+
+    def _parse_type_binding(self, item: list, ctrl: FormControl):
+        """Parse BLK[9]: {9,["Pattern",["S",len,min]|["#",uuid]|"D"|...], props...}."""
+        # Type pattern at item[1][0]
+        pattern_block = item[1][0] if item[1] and isinstance(item[1][0], list) else None
+        if isinstance(pattern_block, list) and pattern_block and pattern_block[0] == "Pattern":
+            if len(pattern_block) > 1 and isinstance(pattern_block[1], list) and pattern_block[1]:
+                sub = pattern_block[1]
+                if sub[0] == "#":
+                    ctrl.type_pattern = "#"
+                    ctrl.type_uuid = sub[1] if len(sub) > 1 and isinstance(sub[1], str) else ""
+                elif isinstance(sub[0], str):
+                    ctrl.type_pattern = sub[0]
+                    ctrl.type_1c, ctrl.type_xml = resolve_attribute_type(sub[0])
+                    if sub[0] == "S" and len(sub) > 1 and isinstance(sub[1], int):
+                        ctrl.type_length = sub[1]
+
+        # Attribute reference: [1,[uuid,[4,{"U"},...]]] inside item[1]
+        for node in item[1]:
+            if (isinstance(node, list) and len(node) >= 2 and isinstance(node[0], int)
+                    and node[0] == 1 and isinstance(node[1], list) and node[1]
+                    and _is_uuid(node[1][0])):
+                ctrl.data_binding_uuid = node[1][0]
+                break
+
+    def _find_control_name(self, block: list, ctrl: FormControl):
+        """Find an element name and a localized display title for a control."""
+        # Localized display title (deeply nested, e.g. {1,2,{"ru","Номер:"},...})
+        title = _find_localized_name(block)
+        if title and title != "ru" and not title.startswith("Страница"):
+            ctrl.title = title
+
+        # Managed-style element name from {14,"Name",...}
+        if getattr(self, '_form_type', 26) == 27:
+            if ctrl.element_name:
+                ctrl.name = ctrl.element_name
+                return
+            if title and not title.startswith("Страница"):
+                ctrl.name = title
+            return
+
+        # Ordinary forms: name comes from the localized title
+        if not ctrl.name:
+            for item in block:
+                if isinstance(item, list):
+                    name = _find_localized_name(item)
+                    if name and name != "ru" and not name.startswith("Страница"):
+                        ctrl.name = name
+                        break
+
+    def _parse_attribute_section(self, section: list, result: ParsedForm):
+        """Parse a form attribute section.
+
+        Supports both observed layouts:
+          type-3 wrapper:  {3, [[idx],f,d,"Name",{Pattern}], ...}
+          type-1 wrapper:  {1, [{idx},f,d,f2,"Name",{Pattern}], ...}
+        """
+        for entry in section[1:]:  # skip the leading marker
+            if not isinstance(entry, list) or not entry:
+                continue
+            attr = FormAttribute()
+            if isinstance(entry[0], list) and entry[0] and isinstance(entry[0][0], int):
+                attr.index = entry[0][0]
+
+            # Robust field extraction: name is the first string, pattern the first
+            # "Pattern" block regardless of exact position.
+            for pos, val in enumerate(entry):
+                if pos == 0 and isinstance(val, list) and val:
+                    continue  # index block
+                if isinstance(val, str) and not attr.name:
+                    attr.name = val
+                elif isinstance(val, list) and val and val[0] == "Pattern" and not attr.type_pattern:
+                    self._apply_attribute_pattern(val, attr)
+                elif isinstance(val, int) and not attr.flags:
+                    attr.flags = val
+                elif isinstance(val, int) and not attr.direction:
+                    attr.direction = val
+
+            if attr.name:
+                result.attributes.append(attr)
+
+    def _apply_attribute_pattern(self, pattern_block: list, attr: FormAttribute):
+        """Parse a "Pattern" type block into an attribute's type fields."""
+        if len(pattern_block) > 1 and isinstance(pattern_block[1], list) and pattern_block[1]:
+            type_sub = pattern_block[1]
+            if type_sub[0] == "#":
+                attr.type_pattern = "#"
+                attr.type_uuid = type_sub[1] if len(type_sub) > 1 else ""
+            else:
+                attr.type_pattern = type_sub[0]
+                if type_sub[0] == "S" and len(type_sub) > 1:
+                    attr.type_1c = f"Строка({type_sub[1]})"
+                    attr.type_length = int(type_sub[1]) if isinstance(type_sub[1], int) else 0
+                else:
+                    attr.type_1c, attr.type_xml = resolve_attribute_type(type_sub[0])
+        else:
+            attr.type_pattern = "Pattern"
+            attr.type_1c = "Произвольный"
+
+    def _detect_main_attribute(self, result: ParsedForm):
+        """Detect and flag the main (object) attribute of the form."""
+        for attr in result.attributes:
+            # Document/Catalog/DataProcessor object attributes follow the
+            # "<ObjectType>Объект" convention, reports use "<Type>Отчет" etc.
+            if attr.name.endswith("Объект") or attr.name == "Отчет" or attr.name == "Документ":
+                result.main_attribute = attr.name
+                return
+        if result.attributes:
+            result.main_attribute = result.attributes[0].name
+
+    def _parse_event_block(self, block: list) -> Optional[FormEvent]:
+        """Parse an event binding block {event_type, uuid, {3, method, ...}}."""
+        if len(block) < 2:
+            return None
+
+        event_type_id = block[0] if isinstance(block[0], int) else 0
+        if event_type_id not in EVENT_TYPE_MAP and event_type_id != 2147483647:
+            return None
+
+        evt = FormEvent()
+        evt.event_type_id = event_type_id
+        name_pair = EVENT_TYPE_MAP.get(event_type_id)
+        if name_pair:
+            evt.event_name_ru = name_pair[0]
+            evt.event_name_en = name_pair[1]
+
+        # Find method name in {3,"MethodName",...} block
+        for item in block[1:]:
+            if isinstance(item, list) and item and item[0] == 3:
+                if len(item) > 1 and isinstance(item[1], str):
+                    evt.handler_method = item[1]
+                    break
+
+        return evt
+
+    # ------------------------------------------------------------------
+    # High-level API: parse text and return enriched ParsedForm
+    # ------------------------------------------------------------------
+
+    def parse_enriched(self, text: str, module_code: str = "") -> ParsedForm:
+        """
+        Parse form structure text and enrich with control names,
+        event bindings, and data paths.
+        """
+        result = self.parse(text)
+
+        # Enrich controls with events (scan for element-level events)
+        self._enrichControlEvents(text, result)
+
+        # Enrich controls with data paths from bindings
+        self._enrichDataPaths(result)
+
+        # Assign default names to unnamed controls
+        self._assign_default_names(result)
+
+        # Build the synthetic control tree
+        result.tree = self.build_tree(result)
+
+        return result
+
+    def _enrichControlEvents(self, text: str, result: ParsedForm):
+        """Find element-level events in the text and attach to controls."""
+        # Element-level events: {2147483647, uuid, {3, "MethodName", ...}}
+        # The UUID identifies which control gets the event
+        # We need to match UUIDs to control indices
+
+        # Build UUID→index map
+        uuid_to_index: Dict[str, int] = {}
+        for ctrl in result.controls:
+            if ctrl.uuid:
+                uuid_to_index[ctrl.uuid] = ctrl.index
+
+        # Find all event blocks
+        for m in re.finditer(
+            r'\{(70000|70001|70002|70003|70009|80000|2147483647),'
+            r'([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})',
+            text,
+        ):
+            event_type_id = int(m.group(1))
+            uuid = m.group(2)
+
+            # Find the method name in {3,"MethodName",...}
+            rest = text[m.end():m.end() + 500]
+            method_match = re.search(r'\{3,"([^"]*)"', rest)
+            if not method_match:
+                continue
+
+            evt = FormEvent()
+            evt.event_type_id = event_type_id
+            evt.handler_method = method_match.group(1)
+
+            name_pair = EVENT_TYPE_MAP.get(event_type_id)
+            if name_pair:
+                evt.event_name_ru = name_pair[0]
+                evt.event_name_en = name_pair[1]
+
+            # Attach to control
+            ctrl_idx = uuid_to_index.get(uuid, -1)
+            evt.control_index = ctrl_idx
+
+            if ctrl_idx >= 0:
+                for ctrl in result.controls:
+                    if ctrl.index == ctrl_idx:
+                        ctrl.events.append(evt)
+                        break
+            else:
+                result.events.append(evt)
+
+    def _enrichDataPaths(self, result: ParsedForm):
+        """Map data bindings to controls.
+
+        Resolution order:
+          1. Legacy data_bindings (control_index -> attribute_index)
+          2. Control element name matches a form attribute name
+          3. Managed forms with a main attribute: field inputs bind to
+             "<MainAttribute>.<ElementName>" (e.g. ДокументОбъект.Номер).
+        """
+        # 1. Direct binding match by index
+        for binding in result.data_bindings:
+            for ctrl in result.controls:
+                if ctrl.index == binding.control_index:
+                    ctrl.data_attribute_index = binding.attribute_index
+                    for attr in result.attributes:
+                        if attr.index == binding.attribute_index:
+                            ctrl.data_path = attr.name
+                            break
+                    break
+
+        attrs_by_name = {a.name: a for a in result.attributes}
+
+        for ctrl in result.controls:
+            if ctrl.data_path:
+                continue
+            # 2. Element name matches a form attribute
+            if ctrl.element_name and ctrl.element_name in attrs_by_name:
+                ctrl.data_path = ctrl.element_name
+                continue
+            # 3. Field controls under the main attribute
+            if result.main_attribute and ctrl.xml_tag in (
+                "InputField", "CheckBoxField", "CalendarField",
+                "PictureField", "Table",
+            ):
+                if ctrl.element_name and not ctrl.element_name.startswith("Надпись"):
+                    ctrl.data_path = f"{result.main_attribute}.{ctrl.element_name}"
+
+    def _assign_default_names(self, result: ParsedForm):
+        """Assign default names to unnamed controls."""
+        type_counts: Dict[str, int] = {}
+        for ctrl in result.controls:
+            if not ctrl.name:
+                tag = ctrl.xml_tag or "Control"
+                type_counts[tag] = type_counts.get(tag, 0) + 1
+                ctrl.name = f"{tag}{type_counts[tag]}"
+
+    # ------------------------------------------------------------------
+    # Control tree construction (synthetic grid)
+    # ------------------------------------------------------------------
+
+    GROUP_TAGS = {
+        "UsualGroup",
+        "Pages",
+        "Table",
+        "CommandBar",
+        "ButtonGroup",
+    }
+
+    FIELD_TAGS = {
+        "InputField",
+        "CheckBoxField",
+        "RadioButtonField",
+        "CalendarField",
+        "PictureField",
+        "TextDocumentField",
+        "SpreadSheetDocumentField",
+        "Table",
+    }
+
+    def _bbox(self, ctrl: FormControl):
+        """Return (left, top, right, bottom)."""
+        return (ctrl.x, ctrl.y, ctrl.x + ctrl.width, ctrl.y + ctrl.height)
+
+    def _contains(self, outer: FormControl, inner: FormControl) -> bool:
+        """True if the inner control lies within the outer container's bounds."""
+        ol, ot, or_, ob = self._bbox(outer)
+        il, it, ir_, ib = self._bbox(inner)
+        return (ol <= il and ot <= it and or_ >= ir_ and ob >= ib)
+
+    def build_tree(self, result: ParsedForm) -> Optional[FormTreeNode]:
+        """Build a synthetic control tree.
+
+        Primary strategy: nest controls inside real container controls
+        (UsualGroup/Pages/Table/CommandBar) using bounding-box containment.
+        Fallback (no containers): a flat row of leaves ordered by (y, x).
+        """
+        if not result.controls:
+            return None
+
+        containers = [c for c in result.controls if c.xml_tag in self.GROUP_TAGS]
+        leaves = [c for c in result.controls if c.xml_tag not in self.GROUP_TAGS]
+
+        root = FormTreeNode(index=-1, name="__root__", kind="group")
+
+        if containers:
+            # Nest leaves in the smallest containing container
+            assigned = set()
+            for leaf in sorted(leaves, key=lambda c: (c.width * c.height)):
+                best = None
+                best_area = float("inf")
+                for cont in containers:
+                    if cont.index == leaf.index:
+                        continue
+                    if self._contains(cont, leaf):
+                        area = cont.width * cont.height or 1
+                        if area < best_area:
+                            best = cont
+                            best_area = area
+                if best is not None:
+                    assigned.add(leaf.index)
+                    cont_node = self._node_for(root, best)
+                    cont_node.children.append(
+                        FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
+                    )
+                else:
+                    root.children.append(
+                        FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
+                    )
+
+            # Nest containers inside larger containers
+            for cont in sorted(containers, key=lambda c: (c.width * c.height)):
+                best = None
+                best_area = float("inf")
+                for outer in containers:
+                    if outer.index == cont.index:
+                        continue
+                    if self._contains(outer, cont):
+                        area = outer.width * outer.height or 1
+                        if area < best_area:
+                            best = outer
+                            best_area = area
+                if best is not None:
+                    best_node = self._node_for(root, best)
+                    own = self._node_for(root, cont)
+                    if own in best_node.children:
+                        best_node.children.remove(own)
+                    best_node.children.append(own)
+                else:
+                    # ensure the container is attached to root
+                    self._node_for(root, cont)
+
+            # Deterministic ordering of children by (y, x)
+            self._sort_children(root)
+            return root
+
+        # Fallback: flat list of leaves ordered by (y, x)
+        for leaf in sorted(leaves, key=lambda c: (c.y, c.x)):
+            root.children.append(
+                FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
+            )
+        return root
+
+    def _node_for(self, root: FormTreeNode, ctrl: FormControl) -> FormTreeNode:
+        """Find or create a container node for a control."""
+        for child in root.children:
+            if child.kind == "group" and child.index == ctrl.index:
+                return child
+            if child.kind == "group":
+                found = self._find_child(child, ctrl)
+                if found is not None:
+                    return found
+        node = FormTreeNode(index=ctrl.index, name=ctrl.name, ctrl=ctrl, kind="group")
+        root.children.append(node)
+        return node
+
+    def _find_child(self, node: FormTreeNode, ctrl: FormControl) -> Optional[FormTreeNode]:
+        for child in node.children:
+            if child.kind == "group" and child.index == ctrl.index:
+                return child
+            if child.kind == "group":
+                found = self._find_child(child, ctrl)
+                if found is not None:
+                    return found
+        return None
+
+    def _sort_children(self, node: FormTreeNode):
+        """Sort child nodes by (y, x) then index for deterministic output."""
+        def key(n: FormTreeNode):
+            c = n.ctrl
+            return (c.y if c else 0, c.x if c else 0, n.index)
+        node.children.sort(key=key)
+        for child in node.children:
+            if child.kind == "group":
+                self._sort_children(child)
