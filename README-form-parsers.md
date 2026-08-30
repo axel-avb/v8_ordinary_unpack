@@ -44,6 +44,13 @@ v8form-parser-v2/
 Если вы используете файлы прямо из этой папки, запускайте примеры из каталога `v8form-parser-v2`.
 Если хотите подключать их из другого проекта, добавьте этот каталог в `PYTHONPATH`.
 
+## Краткая справка
+
+- Обычная сборка: `module_code` + `form_structure_text`.
+- Точная сборка 1:1: `source_form_data` из `V8FormBinParser.parse(...)`.
+- JSON-экспорт: `--json-mode semantic|lossless`.
+- `lossless` лежит внутри `semantic.lossless` и хранит raw bytes в base64.
+
 ## Быстрый старт
 
 ### Парсинг `Form.bin`
@@ -246,6 +253,16 @@ python -m parsers.form_bin_parser_v2 test-forms/DataProcessors/2/Form.bin --stru
 ```bash
 python -m parsers.form_bin_compiler input.json output/Form.bin
 ```
+
+### Ключи CLI
+
+`parsers.form_bin_compiler`:
+
+- `input.json output/Form.bin` - обычная сборка по JSON.
+- `--json-mode semantic|lossless input.bin output.json` - экспорт JSON.
+- `--exact input.bin output/Form.bin` - точная перепаковка 1:1.
+- `--json-export` - алиас для JSON-экспорта.
+- `--json-import` - явный импорт JSON.
 
 Для выбора формата JSON используйте `--json-mode semantic|lossless`:
 
