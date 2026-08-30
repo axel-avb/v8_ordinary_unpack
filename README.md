@@ -57,6 +57,13 @@ v8form-parser-v2/
 - `semantic.lossless` - для exact rebuild.
 - `--exact` - для прямой 1:1 перепаковки.
 
+## CLI примеры
+
+- `python -m parsers.form_xml_generator input.bin output/Form.xml` - сгенерировать управляемую форму из `Form.bin`.
+- `python -m parsers.form_bin_compiler --json-mode semantic input.bin output.json` - экспорт для чтения человеком.
+- `python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json` - экспорт для exact rebuild.
+- `python -m parsers.form_bin_compiler --exact input.bin output/Form.bin` - прямая 1:1 перепаковка.
+
 ## Быстрый старт
 
 ### Парсинг `Form.bin`

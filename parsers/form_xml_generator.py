@@ -7,6 +7,7 @@ spec) that can be loaded by the 1C:Enterprise Configurator.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
@@ -395,3 +396,29 @@ class FormXmlGenerator:
             lines.append(f'      <Action>{escape(name)}</Action>')
             lines.append('    </Command>')
         lines.append('  </Commands>')
+
+
+def main():
+    import argparse
+
+    from parsers.form_bin_parser_v2 import V8FormBinParser
+    from parsers.form_structure_parser import FormStructureParser
+
+    cli = argparse.ArgumentParser(description='Генерация Form.xml из Form.bin.')
+    cli.add_argument('input_path', help='исходный Form.bin')
+    cli.add_argument('output_path', help='выходной Form.xml')
+    args = cli.parse_args()
+
+    bin_parser = V8FormBinParser()
+    form_data = bin_parser.parse(Path(args.input_path))
+    parsed_form = FormStructureParser().parse_enriched(form_data.form_structure_text)
+
+    xml_text = FormXmlGenerator().generate(parsed_form, module_code=form_data.module_code)
+    output_path = Path(args.output_path)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(xml_text, encoding='utf-8')
+    print(f'Generated {output_path} ({output_path.stat().st_size} bytes)')
+
+
+if __name__ == '__main__':
+    main()
