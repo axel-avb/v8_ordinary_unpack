@@ -23,6 +23,7 @@ Sections are delimited by ASCII headers:
 """
 from __future__ import annotations
 
+import base64
 import re
 import struct
 import logging
@@ -249,6 +250,67 @@ class V8FormBinParser:
             result.form_elements = self._parse_form_elements(result.form_structure_text)
 
         return result
+
+    def export_json_dict(self, result: FormData, mode: str = "semantic") -> dict:
+        """Export parsed Form.bin data to a JSON-serializable dict."""
+        if mode not in ("semantic", "lossless"):
+            raise ValueError(f"Unsupported export mode: {mode}")
+
+        header = None
+        if result.header is not None:
+            header = {
+                'magic_b64': base64.b64encode(result.header.magic).decode('ascii'),
+                'format_version': result.header.format_version,
+                'section_count': result.header.section_count,
+                'reserved': result.header.reserved,
+            }
+
+        if mode == "semantic":
+            return {
+                'kind': 'semantic',
+                'file': result.file_path,
+                'header': header,
+                'sections': [
+                    {
+                        'index': sec.index,
+                        'type': sec.content_type,
+                        'hex1': sec.hex1,
+                        'hex2': sec.hex2,
+                        'hex3': sec.hex3,
+                        'size': len(sec.data),
+                    }
+                    for sec in result.sections
+                ],
+                'form_elements': [
+                    {'name': e.name, 'type': e.element_type}
+                    for e in result.form_elements
+                ],
+                'module_code': result.module_code,
+                'form_structure_text': result.form_structure_text,
+            }
+
+        return {
+            'kind': 'lossless',
+            'file': result.file_path,
+            'header': header,
+            'sections': [
+                {
+                    'index': sec.index,
+                    'type': sec.content_type,
+                    'hex1': sec.hex1,
+                    'hex2': sec.hex2,
+                    'hex3': sec.hex3,
+                    'data_b64': base64.b64encode(sec.data).decode('ascii'),
+                }
+                for sec in result.sections
+            ],
+            'module_code_b64': base64.b64encode(result.module_code.encode('utf-8')).decode('ascii') if result.module_code else '',
+            'form_structure_text_b64': base64.b64encode(result.form_structure_text.encode('utf-8')).decode('ascii') if result.form_structure_text else '',
+        }
+
+    def export_json_text(self, result: FormData, mode: str = "semantic") -> str:
+        import json
+        return json.dumps(self.export_json_dict(result, mode), ensure_ascii=False, indent=2)
 
     # -----------------------------------------------------------------------
     # Header parsing

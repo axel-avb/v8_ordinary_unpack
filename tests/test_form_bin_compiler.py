@@ -5,6 +5,7 @@ Tests that parse -> compile -> parse produces identical results.
 """
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -231,6 +232,43 @@ def test_exact_rebuild_all_forms():
             source_form_data=original,
         )
         assert rebuilt == form_path.read_bytes(), f"[{label}] exact rebuild mismatch"
+
+
+def test_json_export_import_semantic():
+    parser = V8FormBinParser()
+    compiler = FormBinCompiler()
+    form_path = TEST_FORMS / 'Documents/1/Form.bin'
+    original = parser.parse(form_path)
+
+    payload = parser.export_json_dict(original, mode='semantic')
+    assert payload['kind'] == 'semantic'
+    assert 'module_code' in payload
+    assert 'form_structure_text' in payload
+
+    json_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    rebuilt = compiler.compile_from_json_dict(json.loads(json_text))
+    reparsed = parser.parse_bytes(rebuilt)
+
+    assert reparsed.module_code == original.module_code
+    assert reparsed.form_structure_text == original.form_structure_text
+
+
+def test_json_export_import_lossless():
+    parser = V8FormBinParser()
+    compiler = FormBinCompiler()
+    form_path = TEST_FORMS / 'Documents/3/Form.bin'
+    original = parser.parse(form_path)
+
+    payload = parser.export_json_dict(original, mode='lossless')
+    assert payload['kind'] == 'lossless'
+    assert 'sections' in payload
+    assert 'module_code_b64' in payload
+    assert 'form_structure_text_b64' in payload
+
+    json_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    rebuilt = compiler.compile_from_json_dict(json.loads(json_text))
+
+    assert rebuilt == form_path.read_bytes()
 
 
 if __name__ == '__main__':
