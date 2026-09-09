@@ -68,6 +68,7 @@ class FormControl:
     type_1c: str = ""
     type_xml: str = ""
     type_length: int = 0  # string length for "S" pattern
+    choice_list: List[Dict[str, str]] = field(default_factory=list)  # [{value, title}]
     properties: Dict[str, Any] = field(default_factory=dict)
     events: List[FormEvent] = field(default_factory=list)
     raw_blocks: List[Any] = field(default_factory=list)  # raw parsed blocks
@@ -96,6 +97,14 @@ class FormDataBinding:
 
 
 @dataclass
+class FormCommand:
+    """A form command (action) with its display title."""
+    name: str = ""
+    title: str = ""
+    action: str = ""
+
+
+@dataclass
 class ParsedForm:
     """Complete parsed structure of a 1C ordinary form."""
     form_type: int = 0
@@ -108,9 +117,11 @@ class ParsedForm:
     hierarchy: List[Tuple[int, int]] = field(default_factory=list)  # (child, parent)
     attributes: List[FormAttribute] = field(default_factory=list)
     data_bindings: List[FormDataBinding] = field(default_factory=list)
+    commands: List[FormCommand] = field(default_factory=list)
     events: List[FormEvent] = field(default_factory=list)
     properties: Dict[str, Any] = field(default_factory=dict)
     tree: Optional[FormTreeNode] = None  # synthetic control tree (build_tree)
+    _command_names: set = field(default_factory=set, repr=False)
 
 
 @dataclass
@@ -307,6 +318,66 @@ def _find_localized_name(obj: Any, _depth: int = 0) -> str:
     return ""
 
 
+# Command-definition block markers whose subtrees must NOT be treated as a
+# control's own display title (they hold command titles, not element titles).
+# {5,...} is a command bar, {7,...} a command definition. {3,...} is NOT
+# skipped: it is also a control's own type-data block (e.g. LabelField).
+_COMMAND_BLOCK_TYPES = {5, 7}
+
+
+def _find_control_title(obj: Any, _depth: int = 0) -> str:
+    """Find a control's own display title, skipping command-definition subtrees.
+
+    A control's title is a {1,1,{"ru",...}} block that is NOT nested inside a
+    command definition ({3,...}/{5,...}/{7,...}). Without this guard, a command
+    bar group would pick up the title of its first command (noise).
+    """
+    if not isinstance(obj, list) or _depth > 16:
+        return ""
+    for item in obj:
+        if not isinstance(item, list):
+            continue
+        # Do not descend into command-definition subtrees.
+        if item and isinstance(item[0], int) and item[0] in _COMMAND_BLOCK_TYPES:
+            continue
+        # Direct {1,1,{"ru","..."}} title block.
+        if (len(item) >= 3 and isinstance(item[0], int) and item[0] == 1
+                and isinstance(item[1], int) and item[1] >= 1):
+            for sub in item[2:]:
+                if isinstance(sub, list) and len(sub) >= 2:
+                    if sub[0] == "ru" and isinstance(sub[1], str):
+                        return sub[1]
+        found = _find_control_title(item, _depth + 1)
+        if found:
+            return found
+    return ""
+
+
+def _find_command_title(obj: Any, _depth: int = 0) -> str:
+    """Find a command's display title inside a {7,...} command block.
+
+    The title is a {1,1,{"ru",...}} block nested inside the command's
+    {3,"Action",...} definition. Unlike ``_find_control_title`` this descends
+    into command-definition subtrees.
+    """
+    if not isinstance(obj, list) or _depth > 16:
+        return ""
+    for item in obj:
+        if not isinstance(item, list):
+            continue
+        # Direct {1,1,{"ru","..."}} title block.
+        if (len(item) >= 3 and isinstance(item[0], int) and item[0] == 1
+                and isinstance(item[1], int) and item[1] >= 1):
+            for sub in item[2:]:
+                if isinstance(sub, list) and len(sub) >= 2:
+                    if sub[0] == "ru" and isinstance(sub[1], str):
+                        return sub[1]
+        found = _find_command_title(item, _depth + 1)
+        if found:
+            return found
+    return ""
+
+
 def _is_uuid(val: Any) -> bool:
     """Check if a value is a UUID string."""
     return isinstance(val, str) and len(val) == 36 and '-' in val
@@ -476,6 +547,11 @@ class FormStructureParser:
                     ctrl = self._parse_control_block(item)
                     if ctrl:
                         result.controls.append(ctrl)
+                        # Commands are nested in the control's own block.
+                        for cmd in self._collect_commands(item):
+                            if cmd.name not in result._command_names:
+                                result._command_names.add(cmd.name)
+                                result.commands.append(cmd)
 
     def _find_form_dimensions(self, layout: list, result: ParsedForm):
         """Find width/height from layout block integers."""
@@ -502,10 +578,10 @@ class FormStructureParser:
         self._recursive_find_attributes(root, result)
 
     def _looks_like_attribute_section(self, item: Any) -> bool:
-        """Detect an attributes wrapper {1|3, entry1, entry2, ...}."""
+        """Detect an attributes wrapper {1|3|4, entry1, entry2, ...}."""
         if not isinstance(item, list) or len(item) < 2:
             return False
-        if item[0] not in (1, 3):
+        if item[0] not in (1, 3, 4):
             return False
         for entry in item[1:]:
             if not isinstance(entry, list):
@@ -570,6 +646,75 @@ class FormStructureParser:
                             evt.control_index = -1  # form-level
                             result.events.append(evt)
 
+    def _collect_commands(self, obj: Any) -> List[FormCommand]:
+        """Recursively collect command definitions from a control's raw blocks.
+
+        A command appears in one of two shapes:
+          * {7, uuid, ..., {3,"Action",...}}  — command-bar command
+          * {3,"Name",{1,"Name",{1,1,{"ru",title}},...}} — button action
+        """
+        commands: List[FormCommand] = []
+        if not isinstance(obj, list):
+            return commands
+        if obj and obj[0] == 7 and len(obj) > 1:
+            cmd = self._parse_command_block(obj)
+            if cmd:
+                commands.append(cmd)
+        elif obj and obj[0] == 3 and len(obj) > 1 and isinstance(obj[1], str):
+            # {3,"Name",{1,"Name",...}} — a command definition (button action).
+            if self._is_command_definition(obj):
+                cmd = self._parse_command_block(obj)
+                if cmd:
+                    commands.append(cmd)
+        for item in obj:
+            if isinstance(item, list):
+                commands.extend(self._collect_commands(item))
+        return commands
+
+    def _is_command_definition(self, block: list) -> bool:
+        """True if a {3,"Name",...} block is a command definition.
+
+        A command definition carries a nested {1,"Name",...} whose value equals
+        the {3,"Name",...} action name. A plain type-data {3,...} block does not.
+        """
+        if len(block) < 2 or not isinstance(block[1], str):
+            return False
+        name = block[1]
+        for item in block[2:]:
+            if (isinstance(item, list) and len(item) >= 2
+                    and item[0] == 1 and item[1] == name):
+                return True
+        return False
+
+    def _parse_command_block(self, block: list) -> Optional[FormCommand]:
+        """Parse a command block into a FormCommand.
+
+        Accepts both {7, uuid, ..., {3,"Action",...}} and
+        {3,"Action",{1,"Action",{1,1,{"ru",title}},...}} shapes.
+        """
+        if len(block) < 2:
+            return None
+        cmd = FormCommand()
+        # Action name: {3,"Name",...} has it at block[1]; {7,...,{3,"Name",...}}
+        # has it in a nested {3,...} block.
+        if block[0] == 3 and isinstance(block[1], str):
+            cmd.action = block[1]
+            cmd.name = block[1]
+        else:
+            for item in block[1:]:
+                if isinstance(item, list) and item and item[0] == 3:
+                    if len(item) > 1 and isinstance(item[1], str):
+                        cmd.action = item[1]
+                        cmd.name = item[1]
+                        break
+        # Display title from a localized block nested in the command definition
+        title = _find_command_title(block)
+        if title and title != "ru":
+            cmd.title = title
+        if not cmd.name:
+            return None
+        return cmd
+
     def _parse_control_block(self, block: list) -> Optional[FormControl]:
         """Parse a control definition block {uuid, index, type_data, coords, cmd, ...}."""
         if len(block) < 2 or not _is_uuid(block[0]):
@@ -597,13 +742,9 @@ class FormStructureParser:
                 ctrl.width = int(r) - int(l)
                 ctrl.height = int(b) - int(t)
 
-            # Command association / element name {14,"name",...}
+            # Element name {14,"Name",...} — the real element name, not a command.
             elif item[0] == 14 and len(item) >= 2 and isinstance(item[1], str):
-                ctrl.command_name = item[1]
-                if getattr(self, '_form_type', 26) == 27:
-                    # In managed-style blocks {14,"Name",...} is the element name,
-                    # not a command binding.
-                    ctrl.element_name = item[1]
+                ctrl.element_name = item[1]
 
             # Type pattern + data binding {9,["Pattern",[...]], ...}
             elif item[0] == 9 and len(item) > 1 and isinstance(item[1], list):
@@ -618,7 +759,66 @@ class FormStructureParser:
         # Find the control name and display title
         self._find_control_name(block, ctrl)
 
+        # A Button's command is the action defined in its own block.
+        if ctrl.xml_tag == 'Button':
+            for cmd in self._collect_commands(block):
+                if cmd.action:
+                    ctrl.command_name = cmd.action
+                    break
+
+        # Choice list (e.g. InputField with a drop-down list of values).
+        ctrl.choice_list = self._parse_choice_list(block)
+
         return ctrl
+
+    def _parse_choice_list(self, block: list) -> List[Dict[str, str]]:
+        """Extract a choice list from a control's {9,...} block.
+
+        The choice list lives in a {9, [2, cols...], [2,2,0,0,1,1,[1,2,item...]], ...}
+        block. Each item is [2,0,2,['S',value],['#',uuid,[1,'ru',title]],0].
+        Returns [{value, title}, ...].
+        """
+        def find9(x: Any) -> Optional[list]:
+            if not isinstance(x, list):
+                return None
+            if x and x[0] == 9:
+                return x
+            for it in x:
+                r = find9(it)
+                if r:
+                    return r
+            return None
+
+        f9 = find9(block)
+        if not f9 or len(f9) < 3:
+            return []
+        # Items are in f9[2] = [2,2,0,0,1,1,[1,2,item...],-1,1]
+        items_wrapper = f9[2]
+        if not isinstance(items_wrapper, list) or len(items_wrapper) < 7:
+            return []
+        rows = items_wrapper[6]
+        if not isinstance(rows, list) or len(rows) < 2:
+            return []
+        items = rows[2:]  # rows = [1, 2, item1, item2, ...]
+        if not isinstance(items, list):
+            return []
+
+        result: List[Dict[str, str]] = []
+        for item in items:
+            if not isinstance(item, list) or len(item) < 5:
+                continue
+            value = ''
+            title = ''
+            # value at item[3] = ['S', value]
+            if isinstance(item[3], list) and len(item[3]) > 1:
+                value = str(item[3][1])
+            # title at item[4] = ['#', uuid, [1,'ru',title]]
+            if isinstance(item[4], list) and len(item[4]) > 2:
+                loc = item[4][2]
+                if isinstance(loc, list) and len(loc) > 2 and loc[0] == 1:
+                    title = str(loc[2])
+            result.append({"value": value, "title": title})
+        return result
 
     def _parse_type_binding(self, item: list, ctrl: FormControl):
         """Parse BLK[9]: {9,["Pattern",["S",len,min]|["#",uuid]|"D"|...], props...}."""
@@ -645,29 +845,25 @@ class FormStructureParser:
                 break
 
     def _find_control_name(self, block: list, ctrl: FormControl):
-        """Find an element name and a localized display title for a control."""
-        # Localized display title (deeply nested, e.g. {1,2,{"ru","Номер:"},...})
-        title = _find_localized_name(block)
+        """Find an element name and a localized display title for a control.
+
+        The element name comes from {14,"Name",...} (already captured in
+        ``ctrl.element_name``). The display title is the control's own
+        {1,1,{"ru",...}} block — NOT a title nested inside a command
+        definition ({3,...}/{5,...}/{7,...}), which would be noise.
+        """
+        # Element name from {14,"Name",...}
+        if ctrl.element_name:
+            ctrl.name = ctrl.element_name
+
+        # Display title: shallow search that skips command-definition subtrees.
+        title = _find_control_title(block)
         if title and title != "ru" and not title.startswith("Страница"):
             ctrl.title = title
 
-        # Managed-style element name from {14,"Name",...}
-        if getattr(self, '_form_type', 26) == 27:
-            if ctrl.element_name:
-                ctrl.name = ctrl.element_name
-                return
-            if title and not title.startswith("Страница"):
-                ctrl.name = title
-            return
-
-        # Ordinary forms: name comes from the localized title
-        if not ctrl.name:
-            for item in block:
-                if isinstance(item, list):
-                    name = _find_localized_name(item)
-                    if name and name != "ru" and not name.startswith("Страница"):
-                        ctrl.name = name
-                        break
+        # Fallback name from the title if no element name was found.
+        if not ctrl.name and ctrl.title:
+            ctrl.name = ctrl.title
 
     def _parse_attribute_section(self, section: list, result: ParsedForm):
         """Parse a form attribute section.

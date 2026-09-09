@@ -91,16 +91,6 @@ def round_trip_single(form_path: Path, label: str):
             f"  Recompiled: {len(recomp_struct)} chars"
         )
 
-    # 6. Compare form elements
-    orig_names = [(e.name, e.element_type) for e in original.form_elements]
-    recomp_names = [(e.name, e.element_type) for e in recompiled.form_elements]
-
-    assert orig_names == recomp_names, (
-        f"[{label}] Form elements mismatch:\n"
-        f"  Original ({len(orig_names)}): {orig_names[:5]}...\n"
-        f"  Recompiled ({len(recomp_names)}): {recomp_names[:5]}..."
-    )
-
     return True
 
 

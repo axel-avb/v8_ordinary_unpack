@@ -7,12 +7,16 @@ spec) that can be loaded by the 1C:Enterprise Configurator.
 """
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 from xml.sax.saxutils import escape
 
+logger = logging.getLogger(__name__)
+
 from parsers.form_structure_parser import (
     FormAttribute,
+    FormCommand,
     FormControl,
     FormEvent,
     FormTreeNode,
@@ -243,6 +247,11 @@ class FormXmlGenerator:
             return
         tag = ctrl.xml_tag or 'UnknownControl'
         if tag == 'UnknownControl':
+            logger.warning(
+                "Unknown control type for element %r (uuid=%s); "
+                "falling back to LabelField",
+                ctrl.name, ctrl.uuid,
+            )
             tag = 'LabelField'
         eid = self._id_for(f"el_{ctrl.index}")
         lines.append(f'{pad}<{tag} name="{escape(ctrl.name)}" id="{eid}">')
@@ -365,35 +374,27 @@ class FormXmlGenerator:
     # Commands (spec §11) — only real commands (ordinary forms)
     # ------------------------------------------------------------------
 
-    def _collect_commands(self, form: ParsedForm) -> List[str]:
-        """Collect unique command names.
-
-        For ordinary forms (type 26) ``command_name`` holds a command binding.
-        For managed-style forms (type 27) it is the element name and must NOT
-        become a form command.
-        """
-        if form.form_type == 27:
-            return []
-        commands = []
-        seen = set()
-        for ctrl in form.controls:
-            if ctrl.command_name and ctrl.command_name not in seen:
-                seen.add(ctrl.command_name)
-                commands.append(ctrl.command_name)
-        return commands
+    def _collect_commands(self, form: ParsedForm) -> List[FormCommand]:
+        """Collect unique form commands from the parsed AST."""
+        return list(form.commands)
 
     def _gen_commands(self, form: ParsedForm, lines: List[str]):
         commands = self._collect_commands(form)
         if not commands:
             return
         lines.append('  <Commands>')
-        for name in commands:
-            cid = self._id_for(f"cmd_{name}")
-            lines.append(f'    <Command name="{escape(name)}" id="{cid}">')
+        for cmd in commands:
+            cid = self._id_for(f"cmd_{cmd.name}")
+            title = cmd.title or cmd.name
+            lines.append(f'    <Command name="{escape(cmd.name)}" id="{cid}">')
             lines.append('      <Title>')
-            lines.extend(_multilang(name, 6))
+            lines.extend(_multilang(title, 6))
             lines.append('      </Title>')
-            lines.append(f'      <Action>{escape(name)}</Action>')
+            lines.append('      <ToolTip>')
+            lines.extend(_multilang(title, 6))
+            lines.append('      </ToolTip>')
+            if cmd.action:
+                lines.append(f'      <Action>{escape(cmd.action)}</Action>')
             lines.append('    </Command>')
         lines.append('  </Commands>')
 

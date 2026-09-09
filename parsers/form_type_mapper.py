@@ -16,18 +16,20 @@ from typing import Dict, Optional
 CONTROL_UUID_TO_XML_TAG: Dict[str, str] = {
     # Groups / containers
     "e69bf21d-97b2-4f37-86db-675aea9ec2cb": "UsualGroup",
+    "90db814a-c75f-4b54-bc96-df62e554d67d": "UsualGroup",
     # Input controls
     "381ed624-9217-4e63-85db-c4c3cb87daae": "InputField",
     "ea83fe3a-ac3c-4cce-8045-3dddf35b28b1": "InputField",
     "782e569a-79a7-4a4f-a936-b48d013936ec": "InputField",
+    "64483e7f-3833-48e2-8c75-2c31aac49f6e": "InputField",  # with ChoiceList
     # Labels / decorations
     "0fc7e20d-f241-460c-bdf4-5ad88e5474a5": "LabelField",
     # Buttons
     "6ff79819-710e-4145-97cd-1618da79e3e2": "Button",
-    "35af3d93-d7c7-4a2e-a8eb-bac87a1a3f26": "Button",
+    # CheckBox
+    "35af3d93-d7c7-4a2e-a8eb-bac87a1a3f26": "CheckBoxField",
     # Calendar
     "e3c063d8-ef92-41be-9c89-b70290b5368b": "CalendarField",
-    "90db814a-c75f-4b54-bc96-df62e554d67d": "CalendarField",
     # Progress / splitter / table
     "b1db1f86-abbb-4cf0-8852-fe6ae21650c2": "ProgressBarField",
     "36e52348-5d60-4770-8e89-a16ed50a2006": "Splitter",
@@ -61,8 +63,8 @@ SYSTEM_UUIDS = {
 # ---------------------------------------------------------------------------
 
 FORM_TYPE_NAMES: Dict[int, str] = {
-    26: "ordinary_form",
-    27: "dynamic_list_form",
+    26: "ordinary_form_v26",
+    27: "ordinary_form_v27",
 }
 
 # ---------------------------------------------------------------------------

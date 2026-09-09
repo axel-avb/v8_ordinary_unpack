@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Dict, List
 
 from parsers.form_structure_parser import (
+    FormCommand,
     FormControl,
     FormEvent,
     FormTreeNode,
@@ -30,7 +31,7 @@ class FormTextGenerator:
         lines: List[str] = []
 
         # Header
-        form_type = "управляемая" if form.form_type == 27 else "обычная"
+        form_type = "обычная"
         lines.append(f'Форма: "{form.title}" ({form_type})')
         lines.append(f'Размер: {form.width} x {form.height}')
         lines.append('')
@@ -39,8 +40,9 @@ class FormTextGenerator:
         commands = self._collect_commands(form)
         if commands:
             lines.append('Команды:')
-            for cmd_name in sorted(commands.keys()):
-                lines.append(f'  - {cmd_name}')
+            for cmd in commands:
+                title = cmd.title or cmd.name
+                lines.append(f'  - {cmd.name} ({title})')
             lines.append('')
 
         # Attributes
@@ -77,19 +79,9 @@ class FormTextGenerator:
 
         return '\n'.join(lines)
 
-    def _collect_commands(self, form: ParsedForm) -> Dict[str, str]:
-        """Collect unique command names from controls.
-
-        For managed-style forms (type 27) ``command_name`` holds the element
-        name, not a command — skip them to avoid fake commands.
-        """
-        if form.form_type == 27:
-            return {}
-        commands: Dict[str, str] = {}
-        for ctrl in form.controls:
-            if ctrl.command_name:
-                commands[ctrl.command_name] = ctrl.command_name
-        return commands
+    def _collect_commands(self, form: ParsedForm) -> List[FormCommand]:
+        """Collect unique form commands from the parsed AST."""
+        return list(form.commands)
 
     def _gen_tree(self, form: ParsedForm, lines: List[str]):
         """Generate the controls tree from the bbox-containment tree."""

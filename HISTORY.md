@@ -1,5 +1,20 @@
 # HISTORY
 
+## 2026-09-09
+
+- Fixed control UUID mapping: `90db814a` = UsualGroup, `35af3d93` = CheckBoxField, `64483e7f` = InputField (ChoiceList).
+- Control names now come from `{14,"Name",...}`; titles from the control's own block (no command-title noise).
+- Extracted form attributes (type-4 wrapper) and form commands (`{7,...}` and `{3,"Name",...}` shapes).
+- Added `FormCommand` dataclass and `commands` field to `ParsedForm`.
+- Added `FormWebSchemaGenerator` (`form_web_schema.py`) — clean web JSON schema.
+- Added `FormXmlReader` (`form_xml_reader.py`) — lightweight managed Form.xml reader.
+- Added `compare_forms` / `render_report` (`form_comparison.py`) — structural comparison report.
+- Added `form_converter.py` CLI — legacy Form.bin → managed Form.xml + web JSON + comparison.
+- Added `tests/test_review_forms.py` — conversion pipeline on real review forms.
+- Renamed `FORM_TYPE_NAMES` 27 from `dynamic_list_form` to `ordinary_form_v27` (both 26/27 are ordinary forms).
+- Updated `form_text_generator.py` to the clean AST (commands from `form.commands`, no fake managed-form branch).
+- Removed dead `_find_commands_in_root` method.
+
 ## 2026-08-30
 
 - Added exact `Form.bin` rebuild support with `source_form_data`.

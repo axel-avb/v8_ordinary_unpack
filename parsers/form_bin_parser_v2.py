@@ -73,19 +73,6 @@ class SectionDescriptor:
 
 
 @dataclass
-class FormElement:
-    """An element extracted from form structure text."""
-    name: str = ""
-    element_type: str = ""
-    x: int = 0
-    y: int = 0
-    width: int = 0
-    height: int = 0
-    properties: Dict[str, Any] = field(default_factory=dict)
-    children: List['FormElement'] = field(default_factory=list)
-
-
-@dataclass
 class FormData:
     """Complete parsed data from a Form.bin file."""
     file_path: str = ""
@@ -93,7 +80,6 @@ class FormData:
     index_values: List[int] = field(default_factory=list)
     sections: List[SectionDescriptor] = field(default_factory=list)
     form_structure_text: str = ""
-    form_elements: List[FormElement] = field(default_factory=list)
     module_code: str = ""
     module_code_section_index: int = -1
 
@@ -245,10 +231,6 @@ class V8FormBinParser:
         # 6. Extract module code
         self._extract_module_code(result)
 
-        # 7. Parse form elements from structure text
-        if result.form_structure_text:
-            result.form_elements = self._parse_form_elements(result.form_structure_text)
-
         return result
 
     def export_json_dict(self, result: FormData, mode: str = "semantic") -> dict:
@@ -278,10 +260,6 @@ class V8FormBinParser:
                     'size': len(sec.data),
                 }
                 for sec in result.sections
-            ],
-            'form_elements': [
-                {'name': e.name, 'type': e.element_type}
-                for e in result.form_elements
             ],
             'module_code': result.module_code,
             'form_structure_text': result.form_structure_text,
@@ -516,141 +494,6 @@ class V8FormBinParser:
                     logger.warning(f"Error decoding module code: {e}")
                 break
 
-    # -----------------------------------------------------------------------
-    # Form element parsing (curly-brace format)
-    # -----------------------------------------------------------------------
-
-    def _parse_form_elements(self, text: str) -> List[FormElement]:
-        """
-        Parse the curly-brace form structure text into FormElement objects.
-
-        Element name nesting structure:
-            {type_id, ...
-              {1,1,                    ← localization wrapper
-                {"ru","Element Name"}  ← element name
-              }
-            }
-
-        Type IDs (observed in 1C ordinary forms):
-            0      - basic/unknown
-            1      - general element/attribute (also localization wrapper)
-            2      - layout/sizing
-            3      - page/group
-            4      - event handler definition
-            5      - page control
-            6      - command parameter
-            7      - command definition
-            8      - form control (button, field, etc.)
-            9      - form properties
-            10     - form command
-            14     - command
-            16     - filter element
-            70001  - event handler (OnOpen, etc.)
-        """
-        elements = []
-
-        TYPE_NAMES = {
-            0: "basic",
-            1: "attribute",
-            2: "layout",
-            3: "command_def",
-            4: "event_handler_def",
-            5: "page_control",
-            6: "command_param",
-            7: "command_ref",
-            8: "control",
-            9: "form_property",
-            10: "form_command",
-            14: "command",
-            16: "filter_element",
-            18: "text_element",
-            19: "column",
-            21: "table_row",
-            26: "label",
-            27: "event_handler_def",
-            47: "event_handler_def",
-            70000: "before_event_handler",
-            70001: "event_handler",
-            0x7FFFFFFF: "form_event_handler",  # 2147483647
-        }
-
-        # Find {"ru","..."} patterns — always inside {1,1,...} wrappers
-        # Real element type = parent of the {1,1,...} wrapper
-        ru_pattern = re.compile(r'\{"ru","([^"]*)"\}')
-        # Managed forms (type 27) store localized titles as {1,2,{"ru",...},{"en",...}}
-        # without an outer {1,1,} wrapper, so a backward walk can not converge.
-        # Cap the scan window to keep this O(n) instead of O(n^2).
-        _SCAN_LIMIT = 1000
-        for m in ru_pattern.finditer(text):
-            name = m.group(1)
-
-            # Walk backwards counting braces to find enclosing type
-            pos = m.start()
-            depth = 0
-            found_wrapper = False
-            type_id = 1
-            scanned = 0
-
-            while pos > 0 and scanned < _SCAN_LIMIT:
-                pos -= 1
-                scanned += 1
-                ch = text[pos]
-
-                if ch == '}':
-                    depth += 1
-                elif ch == '{':
-                    if depth == 0:
-                        after = text[pos+1:pos+15].strip()
-                        # {1,1, — localization wrapper, skip
-                        if after.startswith('1,1,') and not found_wrapper:
-                            found_wrapper = True
-                            depth = 0
-                            continue
-                        # {1,"...", — localization name, skip
-                        if after.startswith('1,"'):
-                            depth = 0
-                            continue
-                        num_match = re.match(r'(-?\d+)', after)
-                        if num_match:
-                            tid = int(num_match.group(1))
-                            if found_wrapper:
-                                # {3,"...", — command_def, always present, skip to get real type
-                                if tid == 3:
-                                    depth = 0
-                                    continue
-                                type_id = tid
-                                break
-                            else:
-                                type_id = tid
-                        depth = 0
-                    else:
-                        depth -= 1
-
-            # Extract coordinates: {8, LEFT, TOP, RIGHT, BOTTOM, ...}
-            # Coordinates appear AFTER the element definition
-            x, y, w, h = 0, 0, 0, 0
-            coord_match = re.search(
-                r'\{8,(\d+),(\d+),(\d+),(\d+),',
-                text[m.end():m.end()+500]
-            )
-            if coord_match:
-                left, top, right, bottom = (
-                    int(coord_match.group(1)),
-                    int(coord_match.group(2)),
-                    int(coord_match.group(3)),
-                    int(coord_match.group(4)),
-                )
-                x, y = left, top
-                w, h = right - left, bottom - top
-
-            element_type = TYPE_NAMES.get(type_id, f"type_{type_id}")
-            elements.append(FormElement(
-                name=name, element_type=element_type,
-                x=x, y=y, width=w, height=h,
-            ))
-
-        return elements
-
 
 # ---------------------------------------------------------------------------
 # CLI entry point
@@ -694,10 +537,6 @@ def main():
                 }
                 for sec in result.sections
             ],
-            'form_elements': [
-                {'name': e.name, 'type': e.element_type}
-                for e in result.form_elements
-            ],
             'module_code': result.module_code if not structure_only else None,
             'form_structure': result.form_structure_text[:500] if not code_only else None,
         }
@@ -727,12 +566,6 @@ def main():
             size = sec.data_end - sec.data_offset
             print(f"  [{sec.index}] {sec.content_type:20s} 0x{sec.header_offset:06x} ({size:6d} bytes) hex1=0x{sec.hex1:04x} hex2=0x{sec.hex2:04x}")
         print()
-
-        if result.form_elements:
-            print(f"Form elements ({len(result.form_elements)}):")
-            for e in result.form_elements:
-                print(f"  - {e.name}")
-            print()
 
         if result.module_code:
             print(f"Module code ({len(result.module_code)} chars):")

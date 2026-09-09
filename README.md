@@ -6,7 +6,9 @@
 - парсить `Form.bin` в структуру данных;
 - извлекать код модуля формы;
 - разбирать curly-brace представление структуры формы;
-- генерировать `Form.xml`;
+- генерировать `Form.xml` (управляемая форма);
+- генерировать web JSON schema для сборки формы на вебсайте;
+- сравнивать сгенерированную управляемую форму с эталонной `Form.xml`;
 - генерировать человекочитаемое текстовое описание;
 - собирать `Form.bin` обратно из кода и структуры;
 - восстанавливать `Form.bin` 1:1 из уже распарсенного файла.
@@ -58,6 +60,7 @@ python -m parsers.form_xml_generator input.bin output/Form.xml
 python -m parsers.form_bin_compiler --json-mode semantic input.bin output.json
 python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 python -m parsers.form_bin_compiler --exact input.bin output/Form.bin
+python -m parsers.form_converter input.bin out_dir --reference reference/Form.xml
 ```
 
 Справочные файлы:
@@ -131,6 +134,36 @@ xml = gen.generate(parsed_form)
 ```
 
 Генерирует `Form.xml` в формате управляемой формы.
+
+### `FormWebSchemaGenerator` — web JSON schema
+
+Файл: `parsers/form_web_schema.py`
+
+```python
+from parsers.form_web_schema import FormWebSchemaGenerator
+
+gen = FormWebSchemaGenerator()
+schema = gen.generate(parsed_form)
+```
+
+Генерирует чистую JSON-схему (структура, типы, привязки, события, иерархия),
+по которой вебсайт может собрать форму.
+
+### `FormXmlReader` + `compare_forms` — сравнение
+
+Файлы: `parsers/form_xml_reader.py`, `parsers/form_comparison.py`
+
+```python
+from parsers.form_xml_reader import FormXmlReader
+from parsers.form_comparison import compare_forms, render_report
+
+ref = FormXmlReader().read(Path("reference/Form.xml"))
+report = compare_forms(parsed_form, ref, "Форма")
+print(render_report(report))
+```
+
+Сравнивает структуру (контролы, атрибуты, команды, события, иерархию).
+Код модуля — только в разрезе привязанных обработчиков событий.
 
 ### `FormTextGenerator` — текстовое описание
 
@@ -222,6 +255,7 @@ python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 - `tests/test_form_bin_compiler.py`
 - `tests/test_form_structure_parser.py`
 - `tests/test_form_xml_generator.py`
+- `tests/test_review_forms.py` — конвейер легаси → управляемая форма на реальных формах
 
 Тестовые формы для прогона лежат в `test-forms/`.
 
