@@ -1,6 +1,7 @@
 # 1C Form.bin Parser & Compiler
 
-Инструментарий для разбора и сборки бинарных файлов форм 1С:Предприятие.
+Инструментарий для разбора и сборки бинарных файлов форм 1С:Предприятие, а также
+конвертации легаси обычной формы в управляемую.
 
 Проект умеет:
 - парсить `Form.bin` в структуру данных;
@@ -21,23 +22,18 @@ v8form-parser-v2/
 │   ├── form_bin_compiler.py   # сборка Form.bin
 │   ├── form_bin_parser.py     # legacy-обёртка для извлечения кода
 │   ├── form_bin_parser_v2.py  # бинарный парсер Form.bin
-│   ├── form_structure_parser.py
-│   ├── form_text_generator.py
-│   ├── form_type_mapper.py
-│   └── form_xml_generator.py
-├── test-forms/                # тестовые формы 1С
+│   ├── form_structure_parser.py  # парсер curly-brace -> ParsedForm AST
+│   ├── form_type_mapper.py    # UUID/типы контролов
+│   ├── form_xml_generator.py  # генератор управляемой Form.xml
+│   ├── form_web_schema.py     # генератор web JSON schema
+│   ├── form_xml_reader.py     # лёгкий ридер управляемой Form.xml
+│   ├── form_comparison.py     # отчёт сравнения структур
+│   ├── form_converter.py      # CLI: легаси -> управляемая + JSON + сравнение
+│   ├── form_text_generator.py # текстовое описание
+│   └── ...                    # прочие парсеры метаданных
+├── test-forms/                # тестовые формы 1С (не в git)
 └── tests/                     # исходники тестов
 ```
-
-## Тестовые данные
-
-В каталоге `test-forms/` лежат формы для проверки парсера и компилятора.
-
-Примеры:
-- `test-forms/CommonForms/2/Form.bin`
-- `test-forms/DataProcessors/2/Form.bin`
-- `test-forms/Documents/1/Form.bin`
-- `test-forms/Documents/6/Form.bin`
 
 ## Установка
 
@@ -56,11 +52,16 @@ v8form-parser-v2/
 ## Краткие команды
 
 ```bash
+# Конвертация легаси Form.bin в управляемую форму + web JSON + сравнение
+python -m parsers.form_converter input.bin out_dir --reference reference/Form.xml
+
+# Только управляемая Form.xml
 python -m parsers.form_xml_generator input.bin output/Form.xml
+
+# JSON-экспорт / сборка Form.bin
 python -m parsers.form_bin_compiler --json-mode semantic input.bin output.json
 python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 python -m parsers.form_bin_compiler --exact input.bin output/Form.bin
-python -m parsers.form_converter input.bin out_dir --reference reference/Form.xml
 ```
 
 Справочные файлы:
@@ -89,7 +90,6 @@ result = parser.parse(Path("Form.bin"))
 | `index_values` | `List[int]` | значения таблицы индекса |
 | `sections` | `List[SectionDescriptor]` | описания секций |
 | `form_structure_text` | `str` | текст curly-brace структуры |
-| `form_elements` | `List[FormElement]` | элементы формы |
 | `module_code` | `str` | код модуля формы |
 | `module_code_section_index` | `int` | индекс секции кода модуля |
 
@@ -119,6 +119,7 @@ parsed: ParsedForm = parser.parse_enriched(form_structure_text)
 | `hierarchy` | `List[Tuple[int, int]]` | иерархия (ребёнок, родитель) |
 | `attributes` | `List[FormAttribute]` | атрибуты формы |
 | `data_bindings` | `List[FormDataBinding]` | привязки данных |
+| `commands` | `List[FormCommand]` | команды формы |
 | `events` | `List[FormEvent]` | события формы |
 | `properties` | `Dict[str, Any]` | прочие свойства |
 
@@ -146,8 +147,8 @@ gen = FormWebSchemaGenerator()
 schema = gen.generate(parsed_form)
 ```
 
-Генерирует чистую JSON-схему (структура, типы, привязки, события, иерархия),
-по которой вебсайт может собрать форму.
+Генерирует чистую JSON-схему (структура, типы, привязки, события, иерархия,
+списки выбора), по которой вебсайт может собрать форму.
 
 ### `FormXmlReader` + `compare_forms` — сравнение
 
@@ -196,6 +197,17 @@ data = compiler.compile(
 
 ## Командная строка
 
+### Конвертация легаси формы в управляемую
+
+```bash
+python -m parsers.form_converter input.bin out_dir --reference reference/Form.xml
+```
+
+Создаёт в `out_dir`:
+- `Form.xml` — управляемая форма;
+- `form.schema.json` — web JSON schema;
+- `comparison.txt` — отчёт сравнения с эталоном (если задан `--reference`).
+
 ### Чтение `Form.bin`
 
 ```bash
@@ -230,7 +242,6 @@ python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
     "reserved": 0
   },
   "sections": [],
-  "form_elements": [],
   "module_code": "...",
   "form_structure_text": "...",
   "lossless": {
@@ -257,7 +268,7 @@ python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 - `tests/test_form_xml_generator.py`
 - `tests/test_review_forms.py` — конвейер легаси → управляемая форма на реальных формах
 
-Тестовые формы для прогона лежат в `test-forms/`.
+Тестовые формы для прогона лежат в `test-forms/` (не в git — добавьте свои).
 
 ## Поддерживаемые элементы
 
@@ -267,20 +278,18 @@ python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 - `UsualGroup`
 - `InputField`
 - `LabelField`
-- `DecorationField`
 - `Button`
-- `Hyperlink`
-- `Picture`
-- `CheckBox`
-- `RadioButton`
-- `ListField`
-- `TreeField`
-- `DateField`
-- `ConditionalAppearance`
+- `CheckBoxField`
+- `CalendarField`
+- `ProgressBarField`
+- `Splitter`
+- `Table`
+- `ColumnGroup`
+- `AutoCommandBar`
 
 ## Примечания
 
 - Проект ориентирован на обычные формы 1С и их бинарное представление `Form.bin`.
 - Для обогащённого разбора структуры используйте `FormStructureParser.parse_enriched()`.
-- Генерация XML и текста строится поверх `ParsedForm`.
+- Генерация XML, web JSON и текста строится поверх `ParsedForm`.
 - Компилятор и парсер ориентированы на round-trip: `Form.bin` → структура → `Form.bin`.

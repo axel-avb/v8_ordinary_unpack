@@ -14,6 +14,11 @@
 - Renamed `FORM_TYPE_NAMES` 27 from `dynamic_list_form` to `ordinary_form_v27` (both 26/27 are ordinary forms).
 - Updated `form_text_generator.py` to the clean AST (commands from `form.commands`, no fake managed-form branch).
 - Removed dead `_find_commands_in_root` method.
+- Removed legacy regex `_parse_form_elements` extractor and `FormElement`/`form_elements` (noise source).
+- Added `logger.warning` on unknown control type fallback in `form_xml_generator`.
+- Added `choice_list` extraction (InputField drop-down values) and `choiceList` in the web JSON schema.
+- Ignored `test-forms/` in git and removed it from tracking; cleaned caches.
+- Updated `README.md` and added `README.en.md`.
 
 ## 2026-08-30
 
