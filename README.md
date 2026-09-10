@@ -20,7 +20,6 @@
 v8form-parser-v2/
 ├── parsers/                   # канонический пакет с реализацией
 │   ├── form_bin_compiler.py   # сборка Form.bin
-│   ├── form_bin_parser.py     # legacy-обёртка для извлечения кода
 │   ├── form_bin_parser_v2.py  # бинарный парсер Form.bin
 │   ├── form_structure_parser.py  # парсер curly-brace -> ParsedForm AST
 │   ├── form_type_mapper.py    # UUID/типы контролов

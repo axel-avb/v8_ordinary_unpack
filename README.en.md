@@ -20,7 +20,6 @@ Features:
 v8form-parser-v2/
 ├── parsers/                   # canonical implementation package
 │   ├── form_bin_compiler.py   # build Form.bin
-│   ├── form_bin_parser.py     # legacy wrapper for code extraction
 │   ├── form_bin_parser_v2.py  # binary Form.bin parser
 │   ├── form_structure_parser.py  # curly-brace parser -> ParsedForm AST
 │   ├── form_type_mapper.py    # control UUID/type mapping

@@ -2,6 +2,9 @@
 
 ## 2026-09-10
 
+- Removed dead `parsers/form_bin_parser.py` (legacy `FormBinParser` wrapper, unused;
+  its documented callers `bsl_worker.py` / `indexer/workers.py` /
+  `incremental/bsl_parse_only.py` are not part of this project). README updated.
 - Extended parser for the "РасширенныеЭлементыФормы" review form (35 controls).
 - Corrected control UUID mapping: `ea83fe3a` = Table, `236a17b3` = SpreadSheetDocumentField,
   `782e569a` = RadioButtonField; added Picture/TrackBar/GraphicalSchema/Chart/PivotChart/
