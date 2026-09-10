@@ -256,5 +256,6 @@ class TestExtendedForm:
         assert table is not None
         assert table['columns']
         group = find(schema['items'], 'РамкаГруппыВыбораПериода')
+        assert group is not None
         assert 'tooltip' in group
 

@@ -20,6 +20,9 @@
 - Web JSON schema: emits `tooltip` and `columns`; XML generator emits `<ToolTip>`.
 - Removed dead `_node_for` / `_find_child` / `_COMMAND_BLOCK_TYPES`.
 - Added `tests/test_review_forms.py::TestExtendedForm` (9 tests).
+- Verified on the second review form "РасширенныеЭлементыФормы" (35 controls,
+  1 table with 21 bound handlers, 16 attributes): 0 unresolved control types.
+- Next iteration scope tracked in `TODO.md`. Committed as `c5b3eab`.
 
 ## 2026-09-09
 
