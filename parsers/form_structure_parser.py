@@ -25,6 +25,7 @@ from parsers.form_type_mapper import (
     is_system_uuid,
     resolve_attribute_type,
     resolve_control_type,
+    resolve_element_event,
     resolve_event_name,
 )
 
@@ -46,6 +47,19 @@ class FormEvent:
 
 
 @dataclass
+class FormColumn:
+    """A column of a table control (value table / spreadsheet)."""
+    uuid: str = ""
+    name: str = ""
+    title: str = ""
+    type_pattern: str = ""
+    type_uuid: str = ""
+    type_1c: str = ""
+    type_xml: str = ""
+    type_length: int = 0
+
+
+@dataclass
 class FormControl:
     """A control (element) on the form."""
     index: int = 0
@@ -55,6 +69,7 @@ class FormControl:
     name: str = ""  # element name (managed: from {14,"Name",...}; ordinary: localized/generated)
     element_name: str = ""  # managed-style element name from {14,"Name",...}
     title: str = ""  # localized display title (e.g. {1,2,{"ru","Номер:"},...})
+    tooltip: str = ""  # localized tooltip / comment for the control
     x: int = 0
     y: int = 0
     width: int = 0
@@ -69,6 +84,7 @@ class FormControl:
     type_xml: str = ""
     type_length: int = 0  # string length for "S" pattern
     choice_list: List[Dict[str, str]] = field(default_factory=list)  # [{value, title}]
+    columns: List[FormColumn] = field(default_factory=list)  # table columns
     properties: Dict[str, Any] = field(default_factory=dict)
     events: List[FormEvent] = field(default_factory=list)
     raw_blocks: List[Any] = field(default_factory=list)  # raw parsed blocks
@@ -318,39 +334,70 @@ def _find_localized_name(obj: Any, _depth: int = 0) -> str:
     return ""
 
 
-# Command-definition block markers whose subtrees must NOT be treated as a
-# control's own display title (they hold command titles, not element titles).
-# {5,...} is a command bar, {7,...} a command definition. {3,...} is NOT
-# skipped: it is also a control's own type-data block (e.g. LabelField).
-_COMMAND_BLOCK_TYPES = {5, 7}
+def _is_loc_pair(item: Any) -> bool:
+    """True for a {1,N,{"ru","..."},...} localized pair with N >= 1."""
+    return (isinstance(item, list) and len(item) >= 3
+            and isinstance(item[0], int) and item[0] == 1
+            and isinstance(item[1], int) and item[1] >= 1
+            and isinstance(item[2], list) and len(item[2]) >= 2
+            and item[2][0] == "ru" and isinstance(item[2][1], str))
 
 
-def _find_control_title(obj: Any, _depth: int = 0) -> str:
-    """Find a control's own display title, skipping command-definition subtrees.
+def _is_layout_marker(item: Any) -> bool:
+    """True for a [16, <int>, ...] layout/props marker block."""
+    return (isinstance(item, list) and len(item) >= 2
+            and item[0] == 16 and isinstance(item[1], int))
 
-    A control's title is a {1,1,{"ru",...}} block that is NOT nested inside a
-    command definition ({3,...}/{5,...}/{7,...}). Without this guard, a command
-    bar group would pick up the title of its first command (noise).
-    """
-    if not isinstance(obj, list) or _depth > 16:
-        return ""
+
+def _find_nested_block(obj: Any, marker: int) -> Optional[list]:
+    """Return the first nested block whose first element equals ``marker``."""
+    if not isinstance(obj, list):
+        return None
+    if obj and obj[0] == marker:
+        return obj
     for item in obj:
-        if not isinstance(item, list):
-            continue
-        # Do not descend into command-definition subtrees.
-        if item and isinstance(item[0], int) and item[0] in _COMMAND_BLOCK_TYPES:
-            continue
-        # Direct {1,1,{"ru","..."}} title block.
-        if (len(item) >= 3 and isinstance(item[0], int) and item[0] == 1
-                and isinstance(item[1], int) and item[1] >= 1):
-            for sub in item[2:]:
-                if isinstance(sub, list) and len(sub) >= 2:
-                    if sub[0] == "ru" and isinstance(sub[1], str):
-                        return sub[1]
-        found = _find_control_title(item, _depth + 1)
-        if found:
-            return found
-    return ""
+        if isinstance(item, list):
+            found = _find_nested_block(item, marker)
+            if found is not None:
+                return found
+    return None
+
+
+def _extract_title_tooltip(obj: Any) -> Tuple[str, str]:
+    """Extract a control's display title and tooltip/comment.
+
+    A control's props live in a list that holds a ``[16, N, ...]`` layout
+    marker block. The title is a ``{1,1,{"ru",...}}`` sibling of that marker;
+    the tooltip/comment is a ``{1,1,{"ru",...}}`` nested INSIDE the marker
+    block. Returns (title, tooltip).
+    """
+    found: Dict[str, str] = {"title": "", "tooltip": ""}
+
+    def visit(node: Any):
+        if isinstance(node, list):
+            # Locate the layout marker and treat ``node`` as the props list.
+            for i, el in enumerate(node):
+                if _is_layout_marker(el):
+                    # tooltip: first localized string inside the marker block
+                    if not found["tooltip"]:
+                        for sub in el:
+                            if _is_loc_pair(sub):
+                                found["tooltip"] = sub[2][1]
+                                break
+                    # title: first localized sibling of the marker in node
+                    if not found["title"]:
+                        for sib in node[:i] + node[i + 1:]:
+                            if _is_loc_pair(sib):
+                                found["title"] = sib[2][1]
+                                break
+                    break
+            for el in node:
+                if isinstance(el, list):
+                    visit(el)
+
+    visit(obj)
+    return found["title"], found["tooltip"]
+
 
 
 def _find_command_title(obj: Any, _depth: int = 0) -> str:
@@ -567,21 +614,69 @@ class FormStructureParser:
                         break
 
     def _find_attributes_in_root(self, root: list, result: ParsedForm):
-        """Find the attributes section (prefer the root[2] attributes/commands region)."""
+        """Find the attributes and data-binding sections in the root region."""
         if len(root) > 2 and isinstance(root[2], list):
             for item in root[2]:
                 if isinstance(item, list) and self._looks_like_attribute_section(item):
                     self._parse_attribute_section(item, result)
-                    if result.attributes:
-                        return
+                elif isinstance(item, list) and self._looks_like_binding_section(item):
+                    self._parse_binding_section(item, result)
+            if result.attributes or result.data_bindings:
+                return
         # Fallback: recursive search for type-3 attribute sections
         self._recursive_find_attributes(root, result)
 
-    def _looks_like_attribute_section(self, item: Any) -> bool:
-        """Detect an attributes wrapper {1|3|4, entry1, entry2, ...}."""
+    def _looks_like_binding_section(self, item: Any) -> bool:
+        """Detect a data-binding wrapper where entries are [ctrl_idx, [1,[attr_idx]]]."""
         if not isinstance(item, list) or len(item) < 2:
             return False
-        if item[0] not in (1, 3, 4):
+        if item[0] not in (1, 3, 16):
+            return False
+        for entry in item[1:]:
+            if (isinstance(entry, list) and len(entry) == 2
+                    and isinstance(entry[0], int) and isinstance(entry[1], list)
+                    and entry[1] and entry[1][0] == 1
+                    and isinstance(entry[1][1], list) and entry[1][1]):
+                return True
+        return False
+
+    def _parse_binding_section(self, section: list, result: ParsedForm):
+        """Parse binding entries into FormDataBinding.
+
+        Two shapes are observed:
+          * [ctrl_idx, [1, [attr_idx]]]              — plain field binding
+          * [ctrl_idx, [2, [attr_idx], [0, uuid]]]   — table/composite binding
+        """
+        for entry in section[1:]:
+            if not (isinstance(entry, list) and len(entry) == 2
+                    and isinstance(entry[0], int) and isinstance(entry[1], list)
+                    and entry[1]):
+                continue
+            kind = entry[1][0]
+            attr_idx = -1
+            if kind == 1:
+                if (len(entry[1]) > 1 and isinstance(entry[1][1], list)
+                        and entry[1][1] and isinstance(entry[1][1][0], int)):
+                    attr_idx = entry[1][1][0]
+            elif kind == 2:
+                if (len(entry[1]) > 1 and isinstance(entry[1][1], list)
+                        and entry[1][1] and isinstance(entry[1][1][0], int)):
+                    attr_idx = entry[1][1][0]
+            if attr_idx >= 0:
+                result.data_bindings.append(FormDataBinding(
+                    control_index=entry[0],
+                    attribute_index=attr_idx,
+                ))
+
+    def _looks_like_attribute_section(self, item: Any) -> bool:
+        """Detect an attributes wrapper {1|3|4|16, entry1, entry2, ...}."""
+        if not isinstance(item, list) or len(item) < 2:
+            return False
+        if item[0] not in (1, 3, 4, 16):
+            return False
+        # Wrapper 16 is a {16, 1, ...} layout block when item[1] is an int;
+        # the attribute form has a list of entries as item[1].
+        if item[0] == 16 and isinstance(item[1], int):
             return False
         for entry in item[1:]:
             if not isinstance(entry, list):
@@ -646,6 +741,103 @@ class FormStructureParser:
                             evt.control_index = -1  # form-level
                             result.events.append(evt)
 
+    def _parse_columns(self, obj: Any) -> List[FormColumn]:
+        """Parse table columns from a {8, col1, col2, ...} block.
+
+        Each column is [uuid, [1, [8, [19, [1,1,{"ru",title}], ..., "Name", ...,
+        ["Pattern",[...]]]]]]. The column name is a plain string inside the {19}
+        block; the title is the localized pair in the same block.
+        """
+        columns: List[FormColumn] = []
+        if not isinstance(obj, list):
+            return columns
+        if obj and obj[0] == 8 and len(obj) > 1:
+            for entry in obj[1:]:
+                col = self._parse_column_entry(entry)
+                if col:
+                    columns.append(col)
+            return columns
+        for item in obj:
+            if isinstance(item, list):
+                found = self._parse_columns(item)
+                if found:
+                    return found
+        return columns
+
+    def _parse_column_entry(self, entry: Any) -> Optional[FormColumn]:
+        """Parse one column entry [uuid, [1, [8, [19, title, ..., "Name", pattern]]]]."""
+        if not (isinstance(entry, list) and len(entry) >= 2
+                and isinstance(entry[0], str) and _is_uuid(entry[0])):
+            return None
+        node = entry[1]
+        if not isinstance(node, list):
+            return None
+        data = _find_nested_block(node, 19)
+        if data is None:
+            return None
+        col = FormColumn(uuid=entry[0])
+        # title: {1,1,{"ru",...}} inside the {19} block
+        for it in data:
+            if _is_loc_pair(it):
+                col.title = it[2][1]
+                break
+        # name: the plain string immediately before the empty list "[]"
+        for i in range(1, len(data)):
+            if (isinstance(data[i], list) and not data[i]
+                    and isinstance(data[i - 1], str)
+                    and data[i - 1] not in ("ru", "")):
+                col.name = data[i - 1]
+                break
+        # type from the pattern block
+        pattern = None
+        for it in data:
+            if isinstance(it, list) and it and it[0] == "Pattern" and len(it) >= 2:
+                pattern = it
+                break
+        if pattern is not None and isinstance(pattern[1], list) and pattern[1]:
+            sub = pattern[1]
+            if sub[0] == "#":
+                col.type_pattern = "#"
+                col.type_uuid = sub[1] if len(sub) > 1 else ""
+            else:
+                col.type_pattern = sub[0]
+                col.type_1c, col.type_xml = resolve_attribute_type(sub[0])
+                if sub[0] == "S" and len(sub) > 1 and isinstance(sub[1], int):
+                    col.type_length = sub[1]
+        return col
+
+    def _collect_element_events(self, obj: Any) -> List[FormEvent]:
+        """Collect element-level event handlers from {21,...} blocks.
+
+        Shape: {21, [event_id, handler_uuid, {3,"Method",...}], ...}. Each entry
+        binds one event (event_id) to a handler method on the control.
+        """
+        events: List[FormEvent] = []
+        if not isinstance(obj, list):
+            return events
+        if obj and obj[0] == 21:
+            for entry in obj[1:]:
+                if not (isinstance(entry, list) and len(entry) >= 3
+                        and isinstance(entry[0], int)):
+                    continue
+                evt = FormEvent()
+                evt.event_type_id = entry[0]
+                ru, en = resolve_element_event(entry[0])
+                evt.event_name_ru = ru
+                evt.event_name_en = en
+                for sub in entry[2:]:
+                    if (isinstance(sub, list) and sub and sub[0] == 3
+                            and len(sub) > 1 and isinstance(sub[1], str)):
+                        evt.handler_method = sub[1]
+                        break
+                if evt.handler_method:
+                    events.append(evt)
+            return events
+        for item in obj:
+            if isinstance(item, list):
+                events.extend(self._collect_element_events(item))
+        return events
+
     def _collect_commands(self, obj: Any) -> List[FormCommand]:
         """Recursively collect command definitions from a control's raw blocks.
 
@@ -655,6 +847,9 @@ class FormStructureParser:
         """
         commands: List[FormCommand] = []
         if not isinstance(obj, list):
+            return commands
+        # {21,...} is an element-event-handler block, not commands.
+        if obj and obj[0] == 21:
             return commands
         if obj and obj[0] == 7 and len(obj) > 1:
             cmd = self._parse_command_block(obj)
@@ -759,6 +954,13 @@ class FormStructureParser:
         # Find the control name and display title
         self._find_control_name(block, ctrl)
 
+        # Element-level event handlers {21, [event_id, uuid, {3,"Method",...}], ...}
+        ctrl.events = self._collect_element_events(block)
+
+        # Table columns (value table / spreadsheet): {8, col1, col2, ...}
+        if ctrl.xml_tag in ("Table", "SpreadSheetDocumentField"):
+            ctrl.columns = self._parse_columns(block)
+
         # A Button's command is the action defined in its own block.
         if ctrl.xml_tag == 'Button':
             for cmd in self._collect_commands(block):
@@ -845,21 +1047,22 @@ class FormStructureParser:
                 break
 
     def _find_control_name(self, block: list, ctrl: FormControl):
-        """Find an element name and a localized display title for a control.
+        """Find an element name, display title, and tooltip for a control.
 
         The element name comes from {14,"Name",...} (already captured in
-        ``ctrl.element_name``). The display title is the control's own
-        {1,1,{"ru",...}} block — NOT a title nested inside a command
-        definition ({3,...}/{5,...}/{7,...}), which would be noise.
+        ``ctrl.element_name``). The display title is a localized string that is
+        a sibling of the control's ``[16,...]`` layout marker; the tooltip /
+        comment is a localized string nested inside that marker block.
         """
         # Element name from {14,"Name",...}
         if ctrl.element_name:
             ctrl.name = ctrl.element_name
 
-        # Display title: shallow search that skips command-definition subtrees.
-        title = _find_control_title(block)
+        title, tooltip = _extract_title_tooltip(block)
         if title and title != "ru" and not title.startswith("Страница"):
             ctrl.title = title
+        if tooltip and tooltip != "ru":
+            ctrl.tooltip = tooltip
 
         # Fallback name from the title if no element name was found.
         if not ctrl.name and ctrl.title:
@@ -1044,6 +1247,7 @@ class FormStructureParser:
                     break
 
         attrs_by_name = {a.name: a for a in result.attributes}
+        has_bindings = bool(result.data_bindings)
 
         for ctrl in result.controls:
             if ctrl.data_path:
@@ -1052,7 +1256,11 @@ class FormStructureParser:
             if ctrl.element_name and ctrl.element_name in attrs_by_name:
                 ctrl.data_path = ctrl.element_name
                 continue
-            # 3. Field controls under the main attribute
+            # 3. Field controls under the main attribute. Only as a fallback
+            # when the form carries no explicit bindings; otherwise it would
+            # fabricate paths for unbound controls.
+            if has_bindings:
+                continue
             if result.main_attribute and ctrl.xml_tag in (
                 "InputField", "CheckBoxField", "CalendarField",
                 "PictureField", "Table",
@@ -1076,7 +1284,6 @@ class FormStructureParser:
     GROUP_TAGS = {
         "UsualGroup",
         "Pages",
-        "Table",
         "CommandBar",
         "ButtonGroup",
     }
@@ -1103,100 +1310,49 @@ class FormStructureParser:
         return (ol <= il and ot <= it and or_ >= ir_ and ob >= ib)
 
     def build_tree(self, result: ParsedForm) -> Optional[FormTreeNode]:
-        """Build a synthetic control tree.
+        """Build a synthetic control tree from bounding-box containment.
 
-        Primary strategy: nest controls inside real container controls
-        (UsualGroup/Pages/Table/CommandBar) using bounding-box containment.
-        Fallback (no containers): a flat row of leaves ordered by (y, x).
+        Each control is placed inside the smallest container
+        (UsualGroup/Pages/CommandBar/ButtonGroup) whose bounds contain it;
+        otherwise it is attached to the root. Containers are nested the same
+        way. Produces each control exactly once.
         """
         if not result.controls:
             return None
 
-        containers = [c for c in result.controls if c.xml_tag in self.GROUP_TAGS]
-        leaves = [c for c in result.controls if c.xml_tag not in self.GROUP_TAGS]
-
         root = FormTreeNode(index=-1, name="__root__", kind="group")
+        containers = [c for c in result.controls if c.xml_tag in self.GROUP_TAGS]
 
-        if containers:
-            # Nest leaves in the smallest containing container
-            assigned = set()
-            for leaf in sorted(leaves, key=lambda c: (c.width * c.height)):
-                best = None
-                best_area = float("inf")
-                for cont in containers:
-                    if cont.index == leaf.index:
-                        continue
-                    if self._contains(cont, leaf):
-                        area = cont.width * cont.height or 1
-                        if area < best_area:
-                            best = cont
-                            best_area = area
-                if best is not None:
-                    assigned.add(leaf.index)
-                    cont_node = self._node_for(root, best)
-                    cont_node.children.append(
-                        FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
-                    )
-                else:
-                    root.children.append(
-                        FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
-                    )
+        # Parent assignment: for each control pick the smallest containing
+        # container (excluding itself); -1 means the root.
+        parent_of: Dict[int, int] = {}
+        for ctrl in result.controls:
+            best = -1
+            best_area = float("inf")
+            for cont in containers:
+                if cont.index == ctrl.index:
+                    continue
+                if self._contains(cont, ctrl):
+                    area = cont.width * cont.height or 1
+                    if area < best_area:
+                        best = cont.index
+                        best_area = area
+            parent_of[ctrl.index] = best
 
-            # Nest containers inside larger containers
-            for cont in sorted(containers, key=lambda c: (c.width * c.height)):
-                best = None
-                best_area = float("inf")
-                for outer in containers:
-                    if outer.index == cont.index:
-                        continue
-                    if self._contains(outer, cont):
-                        area = outer.width * outer.height or 1
-                        if area < best_area:
-                            best = outer
-                            best_area = area
-                if best is not None:
-                    best_node = self._node_for(root, best)
-                    own = self._node_for(root, cont)
-                    if own in best_node.children:
-                        best_node.children.remove(own)
-                    best_node.children.append(own)
-                else:
-                    # ensure the container is attached to root
-                    self._node_for(root, cont)
-
-            # Deterministic ordering of children by (y, x)
-            self._sort_children(root)
-            return root
-
-        # Fallback: flat list of leaves ordered by (y, x)
-        for leaf in sorted(leaves, key=lambda c: (c.y, c.x)):
-            root.children.append(
-                FormTreeNode(index=leaf.index, name=leaf.name, ctrl=leaf, kind="leaf")
+        ctrl_by_index = {c.index: c for c in result.controls}
+        nodes: Dict[int, FormTreeNode] = {}
+        for ctrl in result.controls:
+            kind = "group" if ctrl.xml_tag in self.GROUP_TAGS else "leaf"
+            nodes[ctrl.index] = FormTreeNode(
+                index=ctrl.index, name=ctrl.name, ctrl=ctrl, kind=kind
             )
+        for ctrl in result.controls:
+            parent_index = parent_of[ctrl.index]
+            parent_node = root if parent_index == -1 else nodes[parent_index]
+            parent_node.children.append(nodes[ctrl.index])
+
+        self._sort_children(root)
         return root
-
-    def _node_for(self, root: FormTreeNode, ctrl: FormControl) -> FormTreeNode:
-        """Find or create a container node for a control."""
-        for child in root.children:
-            if child.kind == "group" and child.index == ctrl.index:
-                return child
-            if child.kind == "group":
-                found = self._find_child(child, ctrl)
-                if found is not None:
-                    return found
-        node = FormTreeNode(index=ctrl.index, name=ctrl.name, ctrl=ctrl, kind="group")
-        root.children.append(node)
-        return node
-
-    def _find_child(self, node: FormTreeNode, ctrl: FormControl) -> Optional[FormTreeNode]:
-        for child in node.children:
-            if child.kind == "group" and child.index == ctrl.index:
-                return child
-            if child.kind == "group":
-                found = self._find_child(child, ctrl)
-                if found is not None:
-                    return found
-        return None
 
     def _sort_children(self, node: FormTreeNode):
         """Sort child nodes by (y, x) then index for deterministic output."""

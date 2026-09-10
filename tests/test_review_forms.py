@@ -20,11 +20,18 @@ from parsers.form_xml_reader import FormXmlReader
 from parsers.form_comparison import compare_forms
 
 REVIEW_FORMS = Path(__file__).resolve().parent.parent.parent / 'DataPorcessors' / 'code' / 'ОбработкаДляСравнения' / 'Forms'
+EXTENDED_FORM = (Path(__file__).resolve().parent.parent.parent / 'DataPorcessors'
+                 / 'code' / 'РасширенныеЭлементыФормы' / 'Forms' / 'Форма' / 'Ext' / 'Form.bin')
 
 
 def _parse_legacy(name: str):
     bin_parser = V8FormBinParser()
     result = bin_parser.parse(REVIEW_FORMS / name / 'Ext' / 'Form.bin')
+    return FormStructureParser().parse_enriched(result.form_structure_text)
+
+
+def _parse_extended():
+    result = V8FormBinParser().parse(EXTENDED_FORM)
     return FormStructureParser().parse_enriched(result.form_structure_text)
 
 
@@ -167,3 +174,87 @@ class TestComparison:
         assert parsed.controls
         assert parsed.main_attribute == 'ОбработкаОбъект'
         assert any(c.name == 'КнопкаВыполнитьНажатие' for c in parsed.commands)
+
+
+class TestExtendedForm:
+    """РасширенныеЭлементыФормы — 35 controls, table handlers, tooltips."""
+
+    def test_all_control_types_resolved(self):
+        parsed = _parse_extended()
+        unknown = [c for c in parsed.controls if c.xml_tag == 'UnknownControl']
+        assert unknown == [], f"unresolved controls: {[(c.name, c.uuid) for c in unknown]}"
+
+    def test_attributes_extracted(self):
+        parsed = _parse_extended()
+        names = {a.name for a in parsed.attributes}
+        assert 'ОбработкаОбъект' in names
+        assert 'НачПериода' in names
+        assert 'КонПериода' in names
+        assert parsed.main_attribute == 'ОбработкаОбъект'
+
+    def test_table_handlers_are_events_not_commands(self):
+        parsed = _parse_extended()
+        table = next(c for c in parsed.controls if c.name == 'ТабличноеПоле1')
+        assert table.xml_tag == 'Table'
+        handlers = {e.handler_method for e in table.events}
+        assert 'ТабличноеПоле1Выбор' in handlers
+        assert 'ТабличноеПоле1ПередУдалением' in handlers
+        # No fake commands from the table handlers.
+        cmd_names = {c.name for c in parsed.commands}
+        assert 'ТабличноеПоле1Выбор' not in cmd_names
+        assert cmd_names == {'КнопкаВыполнитьНажатие', 'ВыбПериодНажатие'}
+
+    def test_handler_event_names_resolved(self):
+        parsed = _parse_extended()
+        table = next(c for c in parsed.controls if c.name == 'ТабличноеПоле1')
+        by_id = {e.event_type_id: e for e in table.events}
+        assert by_id[34].event_name_ru == 'Выбор'
+        assert by_id[34].event_name_en == 'Choice'
+        assert by_id[35].event_name_en == 'OnActivateRow'
+
+    def test_title_tooltip_separated(self):
+        parsed = _parse_extended()
+        group = next(c for c in parsed.controls if c.name == 'РамкаГруппыВыбораПериода')
+        assert group.title == 'Рамка группы выбора периода'
+        assert 'Подсказка рамки' in group.tooltip
+
+    def test_table_columns(self):
+        parsed = _parse_extended()
+        table = next(c for c in parsed.controls if c.name == 'ТабличноеПоле1')
+        col_names = [c.name for c in table.columns]
+        assert 'Кол1' in col_names
+        assert 'Кол7' in col_names
+        col1 = next(c for c in table.columns if c.name == 'Кол1')
+        assert col1.type_pattern == 'N'
+
+    def test_data_paths_from_bindings(self):
+        parsed = _parse_extended()
+        by_name = {c.name: c for c in parsed.controls}
+        assert by_name['НачПериода'].data_path == 'НачПериода'
+        assert by_name['КонПериода'].data_path == 'КонПериода'
+
+    def test_radio_buttons(self):
+        parsed = _parse_extended()
+        radios = [c for c in parsed.controls if c.name.startswith('Переключатель')]
+        assert len(radios) == 3
+        assert all(c.xml_tag == 'RadioButtonField' for c in radios)
+
+    def test_web_schema_includes_tooltip_and_columns(self):
+        parsed = _parse_extended()
+        schema = FormWebSchemaGenerator().generate(parsed)
+
+        def find(nodes, name):
+            for n in nodes:
+                if n.get('name') == name:
+                    return n
+                r = find(n.get('children', []), name)
+                if r:
+                    return r
+            return None
+
+        table = find(schema['items'], 'ТабличноеПоле1')
+        assert table is not None
+        assert table['columns']
+        group = find(schema['items'], 'РамкаГруппыВыбораПериода')
+        assert 'tooltip' in group
+

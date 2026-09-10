@@ -1,5 +1,26 @@
 # HISTORY
 
+## 2026-09-10
+
+- Extended parser for the "РасширенныеЭлементыФормы" review form (35 controls).
+- Corrected control UUID mapping: `ea83fe3a` = Table, `236a17b3` = SpreadSheetDocumentField,
+  `782e569a` = RadioButtonField; added Picture/TrackBar/GraphicalSchema/Chart/PivotChart/
+  GeographicalSchema/HTMLDocument field UUIDs.
+- Added `ELEMENT_EVENT_ID_MAP` (event id -> RU/EN name) and `resolve_element_event`.
+- Attributes: support wrapper type 16 (in addition to 1/3/4).
+- Event handlers: parse `{21, [event_id, uuid, {3,"Method",...}]}` blocks into
+  `FormControl.events` (no longer misclassified as form commands).
+- Title vs tooltip/comment: split via the `[16,...]` layout marker (title = sibling,
+  tooltip = nested inside); new `FormControl.tooltip` field.
+- Data bindings: parse `[ctrl, [1,[attr]]]` and `[ctrl, [2,[attr],...]]` entries into
+  `FormDataBinding`, resolving `DataPath` from real bindings.
+- Table columns: new `FormColumn` + `FormControl.columns`, parsed from `{8, col...}` blocks.
+- `build_tree`: rewritten from bbox containment to explicit parent assignment —
+  fixes duplicated container nodes; Table no longer swallows unrelated controls.
+- Web JSON schema: emits `tooltip` and `columns`; XML generator emits `<ToolTip>`.
+- Removed dead `_node_for` / `_find_child` / `_COMMAND_BLOCK_TYPES`.
+- Added `tests/test_review_forms.py::TestExtendedForm` (9 tests).
+
 ## 2026-09-09
 
 - Fixed control UUID mapping: `90db814a` = UsualGroup, `35af3d93` = CheckBoxField, `64483e7f` = InputField (ChoiceList).

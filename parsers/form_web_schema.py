@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from parsers.form_structure_parser import (
     FormAttribute,
+    FormColumn,
     FormCommand,
     FormControl,
     FormEvent,
@@ -144,18 +145,31 @@ class FormWebSchemaGenerator:
         }
         if ctrl.title:
             item["title"] = ctrl.title
+        if ctrl.tooltip:
+            item["tooltip"] = ctrl.tooltip
         if ctrl.data_path:
             item["dataPath"] = ctrl.data_path
         if ctrl.command_name:
             item["command"] = ctrl.command_name
         if ctrl.choice_list:
             item["choiceList"] = ctrl.choice_list
+        if ctrl.columns:
+            item["columns"] = [self._gen_column(c) for c in ctrl.columns]
         if ctrl.width or ctrl.height:
             item["size"] = {"width": ctrl.width, "height": ctrl.height}
         if ctrl.events:
             item["events"] = [self._gen_event(e) for e in ctrl.events]
         if node.children:
             item["children"] = [self._gen_node(c) for c in node.children]
+        return item
+
+    def _gen_column(self, col: FormColumn) -> Dict[str, Any]:
+        item: Dict[str, Any] = {
+            "name": col.name,
+            "type": col.type_xml or col.type_1c or "any",
+        }
+        if col.title:
+            item["title"] = col.title
         return item
 
 

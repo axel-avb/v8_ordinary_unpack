@@ -281,12 +281,24 @@ Main types:
 - `LabelField`
 - `Button`
 - `CheckBoxField`
+- `RadioButtonField`
 - `CalendarField`
 - `ProgressBarField`
+- `TrackBarField`
 - `Splitter`
 - `Table`
+- `SpreadSheetDocumentField`
+- `PictureField`
+- `GraphicalSchemaField`
+- `ChartField`
+- `PivotChartField`
+- `GeographicalSchemaField`
+- `HTMLDocumentField`
 - `ColumnGroup`
 - `AutoCommandBar`
+
+Additionally extracted: control tooltip/comment, table columns, data bindings
+(DataPath), and element-level event handlers.
 
 ## Notes
 

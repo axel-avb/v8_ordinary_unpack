@@ -17,11 +17,14 @@ CONTROL_UUID_TO_XML_TAG: Dict[str, str] = {
     # Groups / containers
     "e69bf21d-97b2-4f37-86db-675aea9ec2cb": "UsualGroup",
     "90db814a-c75f-4b54-bc96-df62e554d67d": "UsualGroup",
-    # Input controls
+    # Input controls (plain text/number/date entry)
     "381ed624-9217-4e63-85db-c4c3cb87daae": "InputField",
-    "ea83fe3a-ac3c-4cce-8045-3dddf35b28b1": "InputField",
-    "782e569a-79a7-4a4f-a936-b48d013936ec": "InputField",
     "64483e7f-3833-48e2-8c75-2c31aac49f6e": "InputField",  # with ChoiceList
+    # Table fields (value table / list)
+    "ea83fe3a-ac3c-4cce-8045-3dddf35b28b1": "Table",
+    "236a17b3-7f44-46d9-a907-75f9cdc61ab5": "SpreadSheetDocumentField",
+    # Radio buttons (переключатель)
+    "782e569a-79a7-4a4f-a936-b48d013936ec": "RadioButtonField",
     # Labels / decorations
     "0fc7e20d-f241-460c-bdf4-5ad88e5474a5": "LabelField",
     # Buttons
@@ -30,16 +33,23 @@ CONTROL_UUID_TO_XML_TAG: Dict[str, str] = {
     "35af3d93-d7c7-4a2e-a8eb-bac87a1a3f26": "CheckBoxField",
     # Calendar
     "e3c063d8-ef92-41be-9c89-b70290b5368b": "CalendarField",
-    # Progress / splitter / table
+    # Progress / splitter
     "b1db1f86-abbb-4cf0-8852-fe6ae21650c2": "ProgressBarField",
     "36e52348-5d60-4770-8e89-a16ed50a2006": "Splitter",
-    "236a17b3-7f44-46d9-a907-75f9cdc61ab5": "Table",
+    # Picture field
+    "151ef23e-6bb2-4681-83d0-35bc2217230c": "PictureField",
+    # Scroll bar (полоса регулирования)
+    "6c06cd5d-8481-4b6f-a90a-7a97a8bb8bef": "TrackBarField",
+    # Graphical schema / chart / pivot chart / geo schema / HTML document
+    "42248403-7748-49da-b782-e4438fd7bff3": "GraphicalSchemaField",
+    "a8b97779-1a4b-4059-b09c-807f86d2a461": "ChartField",
+    "a26da99e-184a-4823-b0d6-62816d38dc4e": "PivotChartField",
+    "ad37194e-555e-4305-b718-5dca84baf145": "GeographicalSchemaField",
+    "d92a805c-98ae-4750-9158-d9ce7cec2f20": "HTMLDocumentField",
     # Columns / column groups
     "48a6ebc3-fcc8-4f8f-b399-459fb32aa46b": "ColumnGroup",
     # Command panels
     "b78f2e80-ec68-11d4-9dcf-0050bae2bc79": "AutoCommandBar",
-    # Tables / trees
-    # (no specific UUID found; tables are usually composite)
 }
 
 # ---------------------------------------------------------------------------
@@ -94,6 +104,38 @@ FORM_EVENT_XML_NAMES: Dict[int, str] = {
     80000: "BeforeWrite",
     80001: "OnWrite",
     80002: "AfterWrite",
+}
+
+# ---------------------------------------------------------------------------
+# Element-level event IDs (block {21,[event_id, uuid, {3,"Method",...}]})
+# → event name (Russian / English)
+#
+# Observed on a table field with 20 bound handlers. The same IDs apply to any
+# element-level handler block.
+# ---------------------------------------------------------------------------
+
+ELEMENT_EVENT_ID_MAP: Dict[int, tuple[str, str]] = {
+    34: ("Выбор", "Choice"),
+    35: ("ПриАктивизацииСтроки", "OnActivateRow"),
+    36: ("ПриАктивизацииКолонки", "OnActivateColumn"),
+    37: ("ПриАктивизацииЯчейки", "OnActivateCell"),
+    40: ("ПередНачаломДобавления", "BeforeAddRow"),
+    41: ("ПередНачаломИзменения", "BeforeRowChange"),
+    42: ("ПередУдалением", "BeforeDeleteRow"),
+    43: ("ПриНачалеРедактирования", "OnStartEditing"),
+    44: ("ПередОкончаниемРедактирования", "BeforeEditEnd"),
+    45: ("ПриИзмененииФлажка", "OnCheckBoxChange"),
+    47: ("ПриВыводеСтроки", "OnDrawRow"),
+    48: ("ВыборЗначения", "ValueChoice"),
+    49: ("ПриОкончанииРедактирования", "OnEditEnd"),
+    50: ("ОбработкаЗаписиНовогоОбъекта", "NewObjectWriteProcessing"),
+    51: ("ПослеУдаления", "AfterDeleteRow"),
+    52: ("ОбработкаВыбора", "ChoiceProcessing"),
+    53: ("ПриПолученииДанных", "OnGetData"),
+    900: ("НачалоПеретаскивания", "DragStart"),
+    901: ("ПроверкаПеретаскивания", "DragCheck"),
+    902: ("ОкончаниеПеретаскивания", "EndDrag"),
+    903: ("Перетаскивание", "Drag"),
 }
 
 # ---------------------------------------------------------------------------
@@ -206,6 +248,11 @@ def resolve_event_name(event_type_id: int) -> Optional[str]:
     """Resolve an event type ID to its Russian event name."""
     pair = EVENT_TYPE_MAP.get(event_type_id)
     return pair[0] if pair else None
+
+
+def resolve_element_event(event_id: int) -> tuple[str, str]:
+    """Resolve an element-level event ID to (Russian, English) names."""
+    return ELEMENT_EVENT_ID_MAP.get(event_id, ("", ""))
 
 
 def resolve_event_name_en(event_type_id: int) -> Optional[str]:

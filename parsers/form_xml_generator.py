@@ -261,6 +261,11 @@ class FormXmlGenerator:
             lines.extend(_multilang(ctrl.title, indent + 2))
             lines.append(f'{pad}  </Title>')
 
+        if ctrl.tooltip:
+            lines.append(f'{pad}  <ToolTip>')
+            lines.extend(_multilang(ctrl.tooltip, indent + 2))
+            lines.append(f'{pad}  </ToolTip>')
+
         if tag in _DATAPATH_TAGS and ctrl.data_path:
             lines.append(f'{pad}  <DataPath>{escape(ctrl.data_path)}</DataPath>')
 

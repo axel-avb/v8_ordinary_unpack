@@ -280,12 +280,24 @@ python -m parsers.form_bin_compiler --json-mode lossless input.bin output.json
 - `LabelField`
 - `Button`
 - `CheckBoxField`
+- `RadioButtonField`
 - `CalendarField`
 - `ProgressBarField`
+- `TrackBarField`
 - `Splitter`
 - `Table`
+- `SpreadSheetDocumentField`
+- `PictureField`
+- `GraphicalSchemaField`
+- `ChartField`
+- `PivotChartField`
+- `GeographicalSchemaField`
+- `HTMLDocumentField`
 - `ColumnGroup`
 - `AutoCommandBar`
+
+Дополнительно извлекаются: tooltip/комментарий контрола, колонки таблиц,
+data bindings (DataPath), обработчики событий элементов.
 
 ## Примечания
 
