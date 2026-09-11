@@ -1,3 +1,9 @@
+<div align="center">
+
+**Русский** · [English](README.en.md)
+
+</div>
+
 # 1C Form.bin Parser & Compiler
 
 Инструментарий для разбора и сборки бинарных файлов форм 1С:Предприятие, а также

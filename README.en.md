@@ -1,3 +1,9 @@
+<div align="center">
+
+[Русский](README.md) · **English**
+
+</div>
+
 # 1C Form.bin Parser & Compiler
 
 Toolkit for parsing and building 1C:Enterprise form binary files, and for
